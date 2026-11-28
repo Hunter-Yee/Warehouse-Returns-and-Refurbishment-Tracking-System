@@ -5,10 +5,11 @@ Based on `warehouse_returns_frd_simplified_v2_1.md`, FRD version 2.1.
 
 ## What to open
 
-Open **warehouse_returns_erd_v2_1.drawio** in draw.io / diagrams.net. It is one editable file containing two tabs:
+Open **warehouse_returns_erd_v2_1.drawio** in draw.io / diagrams.net. It is one editable file containing three tabs:
 
 1. **01 Warehouse workflow**: the 10 operational tables, all proposed attributes and types, and core relationships. Present this tab first.
 2. **02 Users and reference data**: the remaining five tables, User–Role M:N mapping, attribute notation examples, and every actor/reference relationship continued from tab 01.
+3. **03 Audit history and build stamp**: the 14 `<Table>History` tables and the `SchemaBuild`/`SchemaBuildScript` build stamp, with every column as built by release v1.1.0. These record the 15 business tables; they are not new business entities.
 
 Each SVG is an export of the corresponding tab using the same shapes, text and connector coordinates. The grey cross-page boxes and explicitly marked aliases repeat existing entities; they are not extra tables. There are **15 distinct tables**, not 15 plus the aliases. Both tabs form one complete ERD. The `docs/` folder contains the editable source, both SVGs, this explanation and the matching FRD Markdown.
 
@@ -369,7 +370,7 @@ UK1 (Domain, Code); 10 controlled domains. No separate tables for each list.
 
 | Required component | Where to show it |
 | --- | --- |
-| At least 8–10 entities | 15 distinct table definitions across two tabs. |
+| At least 8–10 entities | 15 distinct business tables on tabs 01–02; tab 03 adds their 14 history tables and the 2 build-stamp tables. |
 | One-to-one | ReturnItem–VendorClaim; optional item side, required claim side. |
 | One-to-many / many-to-one | Return–ReturnItem; reverse reading of Inspection–WorkOrder. |
 | Many-to-many | User–Role conceptual diamond; UserRole composite-key join table. |
@@ -378,7 +379,7 @@ UK1 (Domain, Code); 10 controlled domains. No separate tables for each list.
 | Weak entity / identifying relationship | ReturnItem/contains and dependent WorkOrder/has repairs use double notation; item partial key LineNumber, order partial key WorkOrderNumber. |
 | Participation | T/P labels and double/single lines on every relationship endpoint. |
 | Attribute types | Underlined keys; dashed partial-key underline; composite Contact; double-oval Assigned roles; dashed-oval Net recovery. |
-| Editable source and SVG exports | One two-tab .drawio and one matching SVG per tab. |
+| Editable source and SVG exports | One three-tab .drawio and one matching SVG per tab. |
 
 Normalization rationale: independent product/vendor data, repeating inspection/work-order/movement events, monthly product totals, and role memberships have separate tables. Controlled descriptions live in ReferenceValue instead of being copied into transactional rows. Calculated net recovery is not stored. The [technical design](warehouse_returns_technical_design.md) records functional dependencies and the 3NF rationale, including the local composite work-order key. Validate the eventual DDL against that design.
 
@@ -395,4 +396,4 @@ These support the 15 business entities above and are not new business entities.
 - **`<Table>History`** (14 tables, one per business table except `AuditLog`): each row is one version of a business row. Columns: `HistoryID` (PK), every column of the business table, `ValidFrom`, `ValidTo` (open versions end `9999-12-31`), `Operation` (I/U/D), `ChangedByLogin`, `ChangedByUserID` (nullable reference to AppUser), `TransactionID`. Relationship: business row 1 : N history versions (identified by the business key, not an enforced FK, so history survives any later change). Written only by triggers; append-only. See [audit_trail_design.md](audit_trail_design.md).
 - **`SchemaBuild`** 1 : N **`SchemaBuildScript`**: one row per build (release tag, commit SHA, manifest checksum, MySQL version, who and when) and one row per script run (order, path, SHA-256).
 
-The draw.io diagram has not yet been updated with these tables.
+Tab 03 of the draw.io file shows these tables with all columns (`HK` marks the business key of the versioned row, `IX` an indexed lookup column, italics the columns added by the history design). Tab 02 shows `AuditLog.AuditReturnID` and `AuditLineNumber`, the virtual generated columns behind `ix_audit_entity_record`.
