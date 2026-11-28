@@ -10,9 +10,10 @@ Current design: **FRD 2.1, ERD 2.1 and Technical Design 1.0**, synchronized Octo
 
 - [Functional requirements](docs/warehouse_returns_frd_simplified_v2_1.md)
 - [Technical design and normalization](docs/warehouse_returns_technical_design.md)
-- [Editable draw.io ER diagram](docs/warehouse_returns_erd_v2_1.drawio) - two tabs in one file
+- [Editable draw.io ER diagram](docs/warehouse_returns_erd_v2_1.drawio) - three tabs in one file
 - [Warehouse workflow SVG](docs/warehouse_returns_erd_v2_1_workflow.svg)
 - [Users and reference data SVG](docs/warehouse_returns_erd_v2_1_support.svg)
+- [Audit history and build stamp SVG](docs/warehouse_returns_erd_v2_1_history.svg)
 - [ER diagram explanation and attribute dictionary](docs/warehouse_returns_erd_v2_1.md)
 - [Audit trail design (history tables, grid view, search procedure)](docs/audit_trail_design.md)
 - [Scaled performance testing and results](database/06_performance/README.md)

@@ -48,7 +48,7 @@ This document records what was done about every point in the midterm feedback: t
 | Role-based entitlements | 3/5 | Grants match the TDD matrix; dedicated locked definer; locked-until-unlocked logins; column-level money restriction. |
 | Scalable workflow management | 3/5 | All FRD exits implemented; reference guards; item row locks verified under concurrency. |
 | Scaled performance testing | 1/5 | 100k-unit load, before/after `EXPLAIN ANALYZE`, write-cost and index-size measurements. |
-| ER diagram | 5/5 | Attribute dictionary updated; the draw.io file still needs the history and SchemaBuild tables (pending). |
+| ER diagram | 5/5 | Attribute dictionary updated; draw.io tab 03 adds the 14 history tables and the SchemaBuild tables, and tab 02 the `AuditLog` generated columns; all columns match the v1.1.0 build. |
 | Exception handling hierarchy | 3/5 | Five error classes plus warnings, with distinct SQLSTATE and error numbers; see the TDD error catalog. |
 | Lineage FR → implementation → tests | 3/5 | Traceability matrix in TDD §9; every AC runs in `acceptance_tests.sh` with saved output. |
 | Version tags feeding the build | 5/5 | Unchanged; the next release is `v1.1.0`. |
