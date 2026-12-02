@@ -1,5 +1,5 @@
 -- Verify required objects are present. Query results are evidence; inspect expected counts.
--- 1. Base tables verification (expected: 15 core tables + 14 history tables + 2 SchemaBuild tables)
+-- 1. Base tables verification (expected: 18 base tables + 17 history tables + 2 SchemaBuild tables)
 SELECT COUNT(*) AS BaseTableCount FROM information_schema.TABLES
  WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE' AND TABLE_NAME NOT LIKE '%History' AND TABLE_NAME NOT LIKE 'SchemaBuild%';
 SELECT COUNT(*) AS HistoryTableCount FROM information_schema.TABLES
@@ -30,10 +30,13 @@ SELECT ROUTINE_NAME,ROUTINE_TYPE FROM information_schema.ROUTINES
  WHERE ROUTINE_SCHEMA=DATABASE() AND ROUTINE_NAME IN
  ('sp_register_return','sp_register_single_return','sp_record_initial_inspection','sp_approve_disposition') ORDER BY ROUTINE_NAME;
 
--- Midterm-feedback procedures (FRD 5.2 exits) and audit trail
+-- Midterm-feedback procedures (FRD 5.2 exits), audit trail, and Final Project metadata/app API
 SELECT ROUTINE_NAME, ROUTINE_TYPE FROM information_schema.ROUTINES
  WHERE ROUTINE_SCHEMA=DATABASE() AND ROUTINE_NAME IN
- ('sp_withdraw_approval','sp_cancel_work_order','sp_deny_claim','sp_cancel_claim','sp_get_item_audit_trail') ORDER BY ROUTINE_NAME;
+ ('sp_withdraw_approval','sp_cancel_work_order','sp_deny_claim','sp_cancel_claim','sp_get_item_audit_trail',
+  'sp_set_app_context','sp_clear_app_context','sp_internal_resolve_actor','sp_internal_validate_transition',
+  'sp_get_indicator_metadata','sp_get_workflow_metadata','sp_get_operational_dashboard','sp_get_open_items_page')
+ ORDER BY ROUTINE_NAME;
 
 -- Every routine, trigger and view must be owned by the locked wr_owner account (expected: 0 rows)
 SELECT 'ROUTINE' AS ObjectType, ROUTINE_NAME AS ObjectName, DEFINER FROM information_schema.ROUTINES
@@ -56,7 +59,8 @@ SELECT TRIGGER_NAME,EVENT_OBJECT_TABLE,EVENT_MANIPULATION,ACTION_TIMING FROM inf
 SELECT TRIGGER_NAME,EVENT_MANIPULATION,ACTION_TIMING FROM information_schema.TRIGGERS
  WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME IN
  ('trg_movement_before_insert','trg_movement_after_insert',
-  'trg_auditlog_before_update','trg_auditlog_before_delete') ORDER BY TRIGGER_NAME;
+  'trg_returnitem_workflow_bu','trg_workorder_workflow_bu','trg_vendorclaim_workflow_bu',
+  'trg_auditlog_before_insert','trg_auditlog_before_update','trg_auditlog_before_delete') ORDER BY TRIGGER_NAME;
 
 -- 6. Operational row metrics
 SELECT 'Repair order rows' AS metric,COUNT(*) AS total FROM WorkOrder

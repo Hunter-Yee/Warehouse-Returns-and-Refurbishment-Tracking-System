@@ -26,10 +26,12 @@ CORE_TABLES = [
     "AppUser", "Role", "ReferenceValue", "Vendor", "Location", "Product",
     "ReturnHeader", "UserRole", "ReturnItem", "SalesSummary", "WorkOrder",
     "Inspection", "InventoryMovement", "VendorClaim",
+    "WorkflowTransition", "WorkflowActionField", "RoleEntitlement",
 ]
 OPEN_END = "'9999-12-31 23:59:59.999999'"
 HISTORY_COLUMNS = [
-    "ValidFrom", "ValidTo", "Operation", "ChangedByLogin", "ChangedByUserID", "TransactionID",
+    "ValidFrom", "ValidTo", "Operation", "ChangedByLogin", "ChangedByUserID",
+    "ActingSystemLogin", "ChangeSource", "TransactionID",
 ]
 
 
@@ -98,6 +100,8 @@ def gen_tables(tables):
             "  Operation CHAR(1) NOT NULL",
             "  ChangedByLogin VARCHAR(100) NOT NULL",
             "  ChangedByUserID INT UNSIGNED NULL",
+            "  ActingSystemLogin VARCHAR(100) NOT NULL",
+            "  ChangeSource VARCHAR(24) NOT NULL",
             "  TransactionID VARCHAR(64) NOT NULL",
             f"  CONSTRAINT ck_{s}h_operation CHECK (Operation IN ('I','U','D'))",
             f"  CONSTRAINT ck_{s}h_period CHECK (ValidTo >= ValidFrom)",
@@ -133,8 +137,8 @@ def gen_triggers(tables):
         cols = [c for c, _, _ in meta["cols"]]
         col_list = ", ".join(cols)
         pk_old = " AND ".join(f"{c} = OLD.{c}" for c in meta["pk"])
-        hist_cols = f"{col_list}, ValidFrom, ValidTo, Operation, ChangedByLogin, ChangedByUserID, TransactionID"
-        who = "fn_audit_login(), fn_audit_user_id(), fn_audit_transaction_id()"
+        hist_cols = f"{col_list}, ValidFrom, ValidTo, Operation, ChangedByLogin, ChangedByUserID, ActingSystemLogin, ChangeSource, TransactionID"
+        who = "COALESCE(fn_audit_login(), fn_audit_system_login()), fn_audit_user_id(), fn_audit_system_login(), fn_audit_source(), fn_audit_transaction_id()"
         new_vals = ", ".join(f"NEW.{c}" for c in cols)
         old_vals = ", ".join(f"OLD.{c}" for c in cols)
         unchanged = "\n   AND ".join(f"OLD.{c} <=> NEW.{c}" for c in cols)

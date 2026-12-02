@@ -139,7 +139,7 @@ SHARED=$(mysql_admin --skip-column-names --execute="
 SELECT GROUP_CONCAT(DISTINCT p.Db ORDER BY p.Db SEPARATOR ', ') FROM (
   SELECT Db, User FROM mysql.db UNION ALL SELECT Db, User FROM mysql.tables_priv UNION ALL SELECT Db, User FROM mysql.procs_priv
 ) p JOIN information_schema.SCHEMATA s ON s.SCHEMA_NAME = p.Db
-WHERE (p.User LIKE 'wr\\_role\\_%' OR p.User = 'wr_owner') AND p.Db <> '${TARGET_DB}' AND p.Db NOT IN ('performance_schema', 'mysql', 'sys');" 2>>"$ERROR_LOG") || fail 'Shared account check failed'
+WHERE (p.User LIKE 'wr\\_role\\_%' OR p.User IN ('wr_owner', 'wr_app_service')) AND p.Db <> '${TARGET_DB}' AND p.Db NOT IN ('performance_schema', 'mysql', 'sys');" 2>>"$ERROR_LOG") || fail 'Shared account check failed'
 if [ -n "$SHARED" ] && [ "$SHARED" != 'NULL' ]; then
   if [ "$ALLOW_SHARED_ACCOUNTS" = '1' ]; then
     log "WARNING: wr_* roles/logins are shared with existing schema(s): $SHARED (ALLOW_SHARED_ACCOUNTS=1)"
@@ -166,7 +166,7 @@ done
 # be left without the intended password. Quotes/backslashes are escaped for the SQL literal.
 SQL_PASSWORD=${DEMO_PASSWORD//\\/\\\\}
 SQL_PASSWORD=${SQL_PASSWORD//\'/\'\'}
-for u in wr_receiving01 wr_inspector01 wr_technician01 wr_technician02 wr_manager01 wr_admin01; do
+for u in wr_receiving01 wr_inspector01 wr_technician01 wr_technician02 wr_manager01 wr_admin01 wr_app_service; do
   mysql_admin --execute="ALTER USER '$u'@'localhost' IDENTIFIED BY '$SQL_PASSWORD' ACCOUNT UNLOCK;" >>"$LOG" 2>>"$ERROR_LOG" \
     || fail "Could not set the password for $u"
 done
@@ -189,8 +189,8 @@ log "Recorded SchemaBuild tag=$TAG commit=$SHA scripts=${#SCRIPTS[@]}"
 TABLES=$(mysql_admin --skip-column-names --database="$TARGET_DB" --execute="SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' AND table_name NOT LIKE '%History' AND table_name NOT LIKE 'SchemaBuild%';" 2>>"$ERROR_LOG") || fail 'Final verification failed'
 HISTORY_TABLES=$(mysql_admin --skip-column-names --database="$TARGET_DB" --execute="SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_type='BASE TABLE' AND table_name LIKE '%History';" 2>>"$ERROR_LOG") || fail 'Final verification failed'
 log "Completed scripts=${#SCRIPTS[@]} base_tables=$TABLES history_tables=$HISTORY_TABLES"
-[ "$TABLES" = '15' ] || fail "Expected 15 base tables, found $TABLES"
-[ "$HISTORY_TABLES" = '14' ] || fail "Expected 14 history tables, found $HISTORY_TABLES"
+[ "$TABLES" = '18' ] || fail "Expected 18 base tables, found $TABLES"
+[ "$HISTORY_TABLES" = '17' ] || fail "Expected 17 history tables, found $HISTORY_TABLES"
 log 'BUILD SUCCEEDED (SQL scripts ran; review validation query outputs and business tests in build.log)'
 echo "Build log: $LOG"
 echo "Error log: $ERROR_LOG"

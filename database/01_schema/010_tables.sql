@@ -1,5 +1,5 @@
 -- Warehouse Returns and Refurbishment Tracking System
--- FRD 2.1 / ERD 2.1 / TDD 1.0: 15-table baseline
+-- FRD 2.1 / ERD 2.1 / TDD 1.0 + Final Project Metadata & Two-Identity Extensions
 -- MySQL 8.0.16+ (CHECK constraints enforced); use MySQL 8.0.36+ if available.
 -- Run on a NEW/EMPTY database. No DROP statements are included.
 -- Business rules spanning tables (roles, transitions, active codes, latest inspections,
@@ -32,9 +32,11 @@ CREATE TABLE ReferenceValue (
  Domain VARCHAR(32) NOT NULL,
  Code VARCHAR(32) NOT NULL,
  Description VARCHAR(150) NOT NULL,
+ DisplayOrder SMALLINT UNSIGNED NOT NULL DEFAULT 0,
  IsActive TINYINT(1) NOT NULL DEFAULT 1,
  CONSTRAINT uq_reference_domain_code UNIQUE (Domain, Code),
- CONSTRAINT ck_reference_active CHECK (IsActive IN (0,1))
+ CONSTRAINT ck_reference_active CHECK (IsActive IN (0,1)),
+ INDEX ix_reference_domain_order (Domain, IsActive, DisplayOrder, Code)
 ) ENGINE=InnoDB;
 
 CREATE TABLE Vendor (
@@ -231,6 +233,8 @@ CREATE TABLE AuditLog (
  OldValues JSON NULL,
  NewValues JSON NULL,
  TransactionID VARCHAR(64) NOT NULL,
+ ActingSystemLogin VARCHAR(100) NOT NULL DEFAULT '',
+ ChangeSource VARCHAR(24) NOT NULL DEFAULT 'DIRECT_SQL',
  -- Performance: expose the JSON record key as indexable columns so per-record history
  -- lookups (RQ-02 item timeline, audit trail screen) seek instead of parsing every
  -- RecordKey for the entity. VIRTUAL = computed on read, no extra row storage; the
@@ -245,7 +249,71 @@ CREATE TABLE AuditLog (
  INDEX ix_audit_transaction (TransactionID)
 ) ENGINE=InnoDB;
 
--- Check that exactly 15 base tables were created (history tables come next, in 020).
+-- Metadata-driven workflow transitions (Scorecard Principle 4 & Final Req Part 1).
+-- FromStatusID IS NULL represents entity creation (e.g., ReturnItem intake, WorkOrder assign, Claim submit).
+CREATE TABLE WorkflowTransition (
+ TransitionID INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+ EntityName VARCHAR(32) NOT NULL,
+ ActionCode VARCHAR(40) NOT NULL,
+ ActionLabel VARCHAR(100) NOT NULL,
+ FromStatusID INT UNSIGNED NULL,
+ ToStatusID INT UNSIGNED NOT NULL,
+ RequiredRoleID INT UNSIGNED NOT NULL,
+ ProcedureName VARCHAR(64) NOT NULL,
+ DisplayOrder SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+ IsActive TINYINT(1) NOT NULL DEFAULT 1,
+ CONSTRAINT uq_workflow_action_from_to UNIQUE (EntityName, ActionCode, FromStatusID, ToStatusID),
+ CONSTRAINT ck_workflow_entity CHECK (EntityName IN ('ReturnItem','WorkOrder','VendorClaim')),
+ CONSTRAINT ck_workflow_active CHECK (IsActive IN (0,1)),
+ CONSTRAINT fk_workflow_from_status FOREIGN KEY (FromStatusID) REFERENCES ReferenceValue(ReferenceValueID) ON DELETE RESTRICT,
+ CONSTRAINT fk_workflow_to_status FOREIGN KEY (ToStatusID) REFERENCES ReferenceValue(ReferenceValueID) ON DELETE RESTRICT,
+ CONSTRAINT fk_workflow_role FOREIGN KEY (RequiredRoleID) REFERENCES Role(RoleID) ON DELETE RESTRICT,
+ INDEX ix_workflow_lookup (EntityName, FromStatusID, IsActive, DisplayOrder),
+ INDEX ix_workflow_action (EntityName, ActionCode, IsActive)
+) ENGINE=InnoDB;
+
+-- Metadata-driven form fields & client/server validation rules per workflow action.
+CREATE TABLE WorkflowActionField (
+ ActionFieldID INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+ EntityName VARCHAR(32) NOT NULL,
+ ActionCode VARCHAR(40) NOT NULL,
+ FieldName VARCHAR(64) NOT NULL,
+ FieldLabel VARCHAR(100) NOT NULL,
+ FieldType VARCHAR(24) NOT NULL,
+ IndicatorDomain VARCHAR(32) NULL,
+ FilterCode VARCHAR(40) NULL,
+ DefaultValue VARCHAR(100) NULL,
+ IsRequired TINYINT(1) NOT NULL DEFAULT 1,
+ MinValue DECIMAL(12,2) NULL,
+ MaxLength INT UNSIGNED NULL,
+ DisplayOrder SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+ HelpText VARCHAR(255) NULL,
+ IsActive TINYINT(1) NOT NULL DEFAULT 1,
+ CONSTRAINT uq_actionfield_key UNIQUE (EntityName, ActionCode, FieldName),
+ CONSTRAINT ck_actionfield_entity CHECK (EntityName IN ('ReturnItem','WorkOrder','VendorClaim')),
+ CONSTRAINT ck_actionfield_type CHECK (FieldType IN ('indicator','number','integer','text','textarea','location','user','product','date','boolean')),
+ CONSTRAINT ck_actionfield_required CHECK (IsRequired IN (0,1)),
+ CONSTRAINT ck_actionfield_active CHECK (IsActive IN (0,1)),
+ INDEX ix_actionfield_lookup (EntityName, ActionCode, IsActive, DisplayOrder)
+) ENGINE=InnoDB;
+
+-- Entitlements as data (Scorecard Principle 3A): role-to-asset capability catalog.
+CREATE TABLE RoleEntitlement (
+ EntitlementID INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+ RoleID INT UNSIGNED NOT NULL,
+ AssetType VARCHAR(24) NOT NULL,
+ AssetName VARCHAR(64) NOT NULL,
+ PrivilegeList VARCHAR(64) NOT NULL,
+ ColumnScope VARCHAR(150) NULL,
+ IsActive TINYINT(1) NOT NULL DEFAULT 1,
+ CONSTRAINT uq_entitlement_role_asset UNIQUE (RoleID, AssetType, AssetName),
+ CONSTRAINT ck_entitlement_type CHECK (AssetType IN ('TABLE','VIEW','PROCEDURE','FUNCTION')),
+ CONSTRAINT ck_entitlement_active CHECK (IsActive IN (0,1)),
+ CONSTRAINT fk_entitlement_role FOREIGN KEY (RoleID) REFERENCES Role(RoleID) ON DELETE RESTRICT,
+ INDEX ix_entitlement_asset (AssetType, AssetName)
+) ENGINE=InnoDB;
+
+-- Check that all 18 base tables were created (17 core/metadata tables get history tables in 020).
 SELECT COUNT(*) AS table_count FROM information_schema.tables
 WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE';
 SELECT table_name FROM information_schema.tables

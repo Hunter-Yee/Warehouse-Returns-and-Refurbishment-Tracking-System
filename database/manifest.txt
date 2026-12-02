@@ -9,6 +9,7 @@
 02_programmability/040_triggers.sql
 02_programmability/050_history_triggers.sql
 02_programmability/060_audit_trail.sql
+02_programmability/070_metadata_and_app_api.sql
 03_security/010_roles.sql
 03_security/020_grants.sql
 04_seed/010_reference_data.sql

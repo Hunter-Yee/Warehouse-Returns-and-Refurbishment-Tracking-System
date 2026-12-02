@@ -1,5 +1,5 @@
--- First movement triggers. Install AFTER procedures; test with a dedicated Receiving MySQL login.
--- Warning: the trigger processes one row; multi-step atomicity still requires the caller's transaction.
+-- Movement, workflow-metadata enforcement, and audit triggers.
+-- Install AFTER procedures; test with a dedicated Receiving login or wr_app_service.
 -- Application roles have no direct INSERT on InventoryMovement; sp_move_item is the only path.
 DELIMITER $$
 DROP TRIGGER IF EXISTS trg_movement_before_insert$$
@@ -10,16 +10,19 @@ BEGIN
  DECLARE v_completed DATETIME(6) DEFAULT NULL;
  DECLARE v_type VARCHAR(32) DEFAULT NULL;
  DECLARE v_destination_type VARCHAR(32) DEFAULT NULL;
+ DECLARE v_status_id INT UNSIGNED DEFAULT NULL;
  DECLARE v_status VARCHAR(32) DEFAULT NULL;
+ DECLARE v_target_status_id INT UNSIGNED DEFAULT NULL;
+ DECLARE v_action_code VARCHAR(40) DEFAULT NULL;
  DECLARE v_actor_login VARCHAR(100);
  DECLARE v_actor_role_count INT DEFAULT 0;
- SET v_actor_login=SUBSTRING_INDEX(USER(),'@',1);
+ SET v_actor_login = fn_audit_login();
  SELECT COUNT(*) INTO v_actor_role_count FROM AppUser u
  JOIN UserRole ur ON ur.UserID=u.UserID JOIN Role r ON r.RoleID=ur.RoleID
  WHERE u.UserID=NEW.MovedByUserID AND u.LoginIdentifier=v_actor_login
  AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Receiving';
  IF v_actor_role_count=0 THEN SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Active Receiving login required'; END IF;
- SELECT i.CurrentLocationID,i.CompletionAt,s.Code INTO v_location,v_completed,v_status
+ SELECT i.CurrentLocationID,i.CompletionAt,i.ItemStatusID,s.Code INTO v_location,v_completed,v_status_id,v_status
  FROM ReturnItem i JOIN ReferenceValue s ON s.ReferenceValueID=i.ItemStatusID
  WHERE i.ReturnID=NEW.ReturnID AND i.LineNumber=NEW.LineNumber FOR UPDATE;
  IF v_location IS NULL OR v_completed IS NOT NULL OR v_location<>NEW.SourceLocationID THEN
@@ -36,8 +39,36 @@ BEGIN
  OR (v_type='Dispose' AND (v_status<>'ApprovedForDisposal' OR v_destination_type<>'DisposalExit'))
  OR (v_type='Relocate' AND v_destination_type IN ('SaleableStock','LiquidationExit','DisposalExit')) THEN
   SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Movement type, approved status, and destination mismatch'; END IF;
- -- Only recognized movement codes are seeded, so v_type cannot be an unexpected code.
+
+ SET v_action_code = CASE v_type
+  WHEN 'Relocate' THEN 'MOVE_RELOCATE'
+  WHEN 'Restock' THEN 'MOVE_RESTOCK'
+  WHEN 'Liquidate' THEN 'MOVE_LIQUIDATE'
+  WHEN 'Dispose' THEN 'MOVE_DISPOSE'
+ END;
+ IF v_type = 'Relocate' THEN
+  SET v_target_status_id = v_status_id;
+ ELSE
+  SELECT ReferenceValueID INTO v_target_status_id FROM ReferenceValue
+  WHERE Domain='ItemStatus' AND Code=CASE v_type WHEN 'Restock' THEN 'Restocked'
+  WHEN 'Liquidate' THEN 'Liquidated' WHEN 'Dispose' THEN 'Disposed' END AND IsActive=1;
+ END IF;
+ IF NOT EXISTS (
+  SELECT 1 FROM WorkflowTransition wt
+  JOIN UserRole ur ON ur.RoleID = wt.RequiredRoleID
+  JOIN Role r ON r.RoleID = ur.RoleID
+  WHERE wt.EntityName = 'ReturnItem'
+    AND wt.ActionCode = v_action_code
+    AND wt.FromStatusID = v_status_id
+    AND wt.ToStatusID = v_target_status_id
+    AND wt.IsActive = 1
+    AND ur.UserID = NEW.MovedByUserID
+    AND r.IsActive = 1
+ ) THEN
+  SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Workflow transition is disabled or not permitted';
+ END IF;
 END$$
+
 DROP TRIGGER IF EXISTS trg_movement_after_insert$$
 CREATE DEFINER='wr_owner'@'localhost' TRIGGER trg_movement_after_insert AFTER INSERT ON InventoryMovement
 FOR EACH ROW
@@ -65,6 +96,72 @@ BEGIN
  JSON_OBJECT('LocationID',NEW.DestinationLocationID,'MovementType',v_type),fn_audit_transaction_id());
 END$$
 
+-- ---------------------------------------------------------------------------
+-- Final-state workflow guard triggers: reject any direct or indirect status change
+-- that does not match an active WorkflowTransition row (Scorecard Principle 4).
+
+DROP TRIGGER IF EXISTS trg_returnitem_workflow_bu$$
+CREATE DEFINER='wr_owner'@'localhost' TRIGGER trg_returnitem_workflow_bu BEFORE UPDATE ON ReturnItem
+FOR EACH ROW
+BEGIN
+ IF OLD.ItemStatusID <> NEW.ItemStatusID THEN
+  IF NOT EXISTS (
+   SELECT 1 FROM WorkflowTransition
+   WHERE EntityName = 'ReturnItem'
+     AND FromStatusID = OLD.ItemStatusID
+     AND ToStatusID = NEW.ItemStatusID
+     AND IsActive = 1
+  ) THEN
+   SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Status transition is not permitted by WorkflowTransition metadata';
+  END IF;
+ END IF;
+END$$
+
+DROP TRIGGER IF EXISTS trg_workorder_workflow_bu$$
+CREATE DEFINER='wr_owner'@'localhost' TRIGGER trg_workorder_workflow_bu BEFORE UPDATE ON WorkOrder
+FOR EACH ROW
+BEGIN
+ IF OLD.WorkOrderStatusID <> NEW.WorkOrderStatusID THEN
+  IF NOT EXISTS (
+   SELECT 1 FROM WorkflowTransition
+   WHERE EntityName = 'WorkOrder'
+     AND FromStatusID = OLD.WorkOrderStatusID
+     AND ToStatusID = NEW.WorkOrderStatusID
+     AND IsActive = 1
+  ) THEN
+   SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Work order transition is not permitted by WorkflowTransition metadata';
+  END IF;
+ END IF;
+END$$
+
+DROP TRIGGER IF EXISTS trg_vendorclaim_workflow_bu$$
+CREATE DEFINER='wr_owner'@'localhost' TRIGGER trg_vendorclaim_workflow_bu BEFORE UPDATE ON VendorClaim
+FOR EACH ROW
+BEGIN
+ IF OLD.ClaimStatusID <> NEW.ClaimStatusID THEN
+  IF NOT EXISTS (
+   SELECT 1 FROM WorkflowTransition
+   WHERE EntityName = 'VendorClaim'
+     AND FromStatusID = OLD.ClaimStatusID
+     AND ToStatusID = NEW.ClaimStatusID
+     AND IsActive = 1
+  ) THEN
+   SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Vendor claim transition is not permitted by WorkflowTransition metadata';
+  END IF;
+ END IF;
+END$$
+
+-- ---------------------------------------------------------------------------
+-- AuditLog two-identity stamping & append-only guards.
+
+DROP TRIGGER IF EXISTS trg_auditlog_before_insert$$
+CREATE DEFINER='wr_owner'@'localhost' TRIGGER trg_auditlog_before_insert BEFORE INSERT ON AuditLog
+FOR EACH ROW
+BEGIN
+ SET NEW.ActingSystemLogin = COALESCE(NULLIF(NEW.ActingSystemLogin, ''), fn_audit_system_login());
+ SET NEW.ChangeSource = fn_audit_source();
+END$$
+
 DROP TRIGGER IF EXISTS trg_auditlog_before_update$$
 CREATE DEFINER='wr_owner'@'localhost' TRIGGER trg_auditlog_before_update BEFORE UPDATE ON AuditLog
 FOR EACH ROW
@@ -78,6 +175,7 @@ FOR EACH ROW
 BEGIN
  SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='AuditLog is append-only: deletions are not permitted';
 END$$
+
 -- ---------------------------------------------------------------------------
 -- FRD 5.1 / BR-10 reference administration guards (AC-10, AC-11).
 -- Referenced rows cannot be recoded or moved to another domain; values needed by open work
@@ -147,6 +245,10 @@ BEGIN
  -- Procedures check role codes by name; role permissions change only through a design update.
  IF BINARY NEW.RoleCode <> BINARY OLD.RoleCode THEN
   SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Role codes cannot be changed';
+ END IF;
+ IF OLD.IsActive = 1 AND NEW.IsActive = 0
+    AND EXISTS (SELECT 1 FROM WorkflowTransition WHERE RequiredRoleID = OLD.RoleID AND IsActive = 1) THEN
+  SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Role is required by active workflow transitions and cannot be deactivated';
  END IF;
 END$$
 DELIMITER ;

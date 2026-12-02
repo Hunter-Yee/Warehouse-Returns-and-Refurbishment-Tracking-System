@@ -17,7 +17,8 @@ CREATE OR REPLACE DEFINER='wr_owner'@'localhost' SQL SECURITY DEFINER VIEW vw_it
 WITH versions AS (
  SELECT h.ReturnID, h.LineNumber, 'ReturnItem' AS Entity,
         CONCAT('Unit ', h.ReturnID, '-', h.LineNumber) AS EntityKey,
-        h.HistoryID, h.ValidFrom, h.Operation, h.ChangedByLogin, h.ChangedByUserID, h.TransactionID,
+        h.HistoryID, h.ValidFrom, h.Operation, h.ChangedByLogin, h.ChangedByUserID,
+        h.ActingSystemLogin, h.ChangeSource, h.TransactionID,
         JSON_OBJECT('Product', p.SKU, 'SerialNumber', h.SerialNumber, 'ReturnReason', rr.Code,
                     'ItemStatus', st.Code, 'Location', loc.LocationCode,
                     'ApprovedOutcome', oc.Code, 'ApprovedBy', ap.DisplayName, 'CompletionAt', h.CompletionAt,
@@ -32,7 +33,8 @@ WITH versions AS (
  LEFT JOIN AppUser ap ON ap.UserID = h.ApprovedByUserID
  UNION ALL
  SELECT h.ReturnID, h.LineNumber, 'WorkOrder', CONCAT('Work order ', h.WorkOrderNumber),
-        h.HistoryID, h.ValidFrom, h.Operation, h.ChangedByLogin, h.ChangedByUserID, h.TransactionID,
+        h.HistoryID, h.ValidFrom, h.Operation, h.ChangedByLogin, h.ChangedByUserID,
+        h.ActingSystemLogin, h.ChangeSource, h.TransactionID,
         JSON_OBJECT('WorkOrderStatus', ws.Code, 'AssignedTechnician', tech.DisplayName,
                     'StartedAt', h.StartedAt, 'CompletedAt', h.CompletedAt, 'WorkDetails', h.WorkDetails,
                     'TotalLaborCost', h.TotalLaborCost, 'TotalPartsCost', h.TotalPartsCost)
@@ -41,7 +43,8 @@ WITH versions AS (
  LEFT JOIN AppUser tech ON tech.UserID = h.AssignedTechnicianUserID
  UNION ALL
  SELECT h.ReturnID, h.LineNumber, 'Inspection', CONCAT('Inspection ', h.InspectionID),
-        h.HistoryID, h.ValidFrom, h.Operation, h.ChangedByLogin, h.ChangedByUserID, h.TransactionID,
+        h.HistoryID, h.ValidFrom, h.Operation, h.ChangedByLogin, h.ChangedByUserID,
+        h.ActingSystemLogin, h.ChangeSource, h.TransactionID,
         JSON_OBJECT('InspectionType', it.Code, 'InspectionResult', ir.Code, 'ConditionGrade', cg.Code,
                     'Inspector', insp.DisplayName, 'InspectedAt', h.InspectedAt,
                     'WorkOrderNumber', h.WorkOrderNumber, 'Notes', h.Notes)
@@ -52,7 +55,8 @@ WITH versions AS (
  LEFT JOIN AppUser insp ON insp.UserID = h.InspectorUserID
  UNION ALL
  SELECT h.ReturnID, h.LineNumber, 'InventoryMovement', CONCAT('Movement ', h.MovementID),
-        h.HistoryID, h.ValidFrom, h.Operation, h.ChangedByLogin, h.ChangedByUserID, h.TransactionID,
+        h.HistoryID, h.ValidFrom, h.Operation, h.ChangedByLogin, h.ChangedByUserID,
+        h.ActingSystemLogin, h.ChangeSource, h.TransactionID,
         JSON_OBJECT('MovementType', mt.Code, 'FromLocation', src.LocationCode, 'ToLocation', dst.LocationCode,
                     'MovedBy', mover.DisplayName, 'MovedAt', h.MovedAt, 'Notes', h.Notes)
  FROM InventoryMovementHistory h
@@ -62,7 +66,8 @@ WITH versions AS (
  LEFT JOIN AppUser mover ON mover.UserID = h.MovedByUserID
  UNION ALL
  SELECT h.ReturnID, h.LineNumber, 'VendorClaim', CONCAT('Claim ', h.ClaimID),
-        h.HistoryID, h.ValidFrom, h.Operation, h.ChangedByLogin, h.ChangedByUserID, h.TransactionID,
+        h.HistoryID, h.ValidFrom, h.Operation, h.ChangedByLogin, h.ChangedByUserID,
+        h.ActingSystemLogin, h.ChangeSource, h.TransactionID,
         JSON_OBJECT('Vendor', v.VendorName, 'ClaimStatus', cs.Code, 'RequestedAmount', h.RequestedAmount,
                     'SettlementAmount', h.SettlementAmount, 'SettledAt', h.SettledAt,
                     'ClaimReference', h.ClaimReference)
@@ -76,7 +81,8 @@ WITH versions AS (
  FROM versions v
 ), cells AS (
  SELECT c.ReturnID, c.LineNumber, c.Entity, c.EntityKey, c.HistoryID, c.ValidFrom, c.Operation,
-        c.ChangedByLogin, c.ChangedByUserID, c.TransactionID, k.AttributeSeq, k.AttributeName,
+        c.ChangedByLogin, c.ChangedByUserID, c.ActingSystemLogin, c.ChangeSource, c.TransactionID,
+        k.AttributeSeq, k.AttributeName,
         CASE c.Operation WHEN 'I' THEN NULL WHEN 'D' THEN JSON_EXTRACT(c.Snapshot, CONCAT('$.', k.AttributeName))
              ELSE JSON_EXTRACT(c.PrevSnapshot, CONCAT('$.', k.AttributeName)) END AS OldJson,
         CASE c.Operation WHEN 'D' THEN NULL
@@ -95,6 +101,8 @@ SELECT x.ReturnID, x.LineNumber, rh.ExternalReference,
                            'TotalLaborCost', 'TotalPartsCost', 'RequestedAmount', 'SettlementAmount') AS IsFinancial,
        COALESCE(u.DisplayName, x.ChangedByLogin) AS ChangedBy,
        x.ChangedByLogin,
+       x.ActingSystemLogin,
+       x.ChangeSource,
        (SELECT GROUP_CONCAT(DISTINCT a.Action ORDER BY a.Action)
         FROM AuditLog a WHERE a.TransactionID = x.TransactionID) AS BusinessAction,
        x.TransactionID, x.HistoryID, x.AttributeSeq
@@ -111,50 +119,82 @@ WHERE NOT (IF(JSON_TYPE(x.OldJson) = 'NULL', NULL, x.OldJson) <=> IF(JSON_TYPE(x
 CREATE OR REPLACE DEFINER='wr_owner'@'localhost' SQL SECURITY DEFINER VIEW vw_master_data_change_history AS
 WITH versions AS (
  SELECT 'AppUser' AS Entity, CAST(h.UserID AS CHAR) AS EntityKey, h.HistoryID, h.ValidFrom, h.Operation,
-        h.ChangedByLogin, h.ChangedByUserID, h.TransactionID,
+        h.ChangedByLogin, h.ChangedByUserID, h.ActingSystemLogin, h.ChangeSource, h.TransactionID,
         JSON_OBJECT('LoginIdentifier', h.LoginIdentifier, 'DisplayName', h.DisplayName, 'IsActive', h.IsActive) AS Snapshot
  FROM AppUserHistory h
  UNION ALL
- SELECT 'Role', CAST(h.RoleID AS CHAR), h.HistoryID, h.ValidFrom, h.Operation, h.ChangedByLogin, h.ChangedByUserID, h.TransactionID,
+ SELECT 'Role', CAST(h.RoleID AS CHAR), h.HistoryID, h.ValidFrom, h.Operation,
+        h.ChangedByLogin, h.ChangedByUserID, h.ActingSystemLogin, h.ChangeSource, h.TransactionID,
         JSON_OBJECT('RoleCode', h.RoleCode, 'Description', h.Description, 'IsActive', h.IsActive)
  FROM RoleHistory h
  UNION ALL
- SELECT 'UserRole', CONCAT(h.UserID, '/', h.RoleID), h.HistoryID, h.ValidFrom, h.Operation, h.ChangedByLogin, h.ChangedByUserID, h.TransactionID,
+ SELECT 'UserRole', CONCAT(h.UserID, '/', h.RoleID), h.HistoryID, h.ValidFrom, h.Operation,
+        h.ChangedByLogin, h.ChangedByUserID, h.ActingSystemLogin, h.ChangeSource, h.TransactionID,
         JSON_OBJECT('User', u.LoginIdentifier, 'Role', r.RoleCode)
  FROM UserRoleHistory h
  LEFT JOIN AppUser u ON u.UserID = h.UserID
  LEFT JOIN Role r ON r.RoleID = h.RoleID
  UNION ALL
- SELECT 'ReferenceValue', CAST(h.ReferenceValueID AS CHAR), h.HistoryID, h.ValidFrom, h.Operation, h.ChangedByLogin, h.ChangedByUserID, h.TransactionID,
-        JSON_OBJECT('Domain', h.Domain, 'Code', h.Code, 'Description', h.Description, 'IsActive', h.IsActive)
+ SELECT 'ReferenceValue', CAST(h.ReferenceValueID AS CHAR), h.HistoryID, h.ValidFrom, h.Operation,
+        h.ChangedByLogin, h.ChangedByUserID, h.ActingSystemLogin, h.ChangeSource, h.TransactionID,
+        JSON_OBJECT('Domain', h.Domain, 'Code', h.Code, 'Description', h.Description,
+                    'DisplayOrder', h.DisplayOrder, 'IsActive', h.IsActive)
  FROM ReferenceValueHistory h
  UNION ALL
- SELECT 'Location', CAST(h.LocationID AS CHAR), h.HistoryID, h.ValidFrom, h.Operation, h.ChangedByLogin, h.ChangedByUserID, h.TransactionID,
+ SELECT 'Location', CAST(h.LocationID AS CHAR), h.HistoryID, h.ValidFrom, h.Operation,
+        h.ChangedByLogin, h.ChangedByUserID, h.ActingSystemLogin, h.ChangeSource, h.TransactionID,
         JSON_OBJECT('LocationCode', h.LocationCode, 'LocationName', h.LocationName, 'LocationType', lt.Code, 'IsActive', h.IsActive)
  FROM LocationHistory h
  LEFT JOIN ReferenceValue lt ON lt.ReferenceValueID = h.LocationTypeID
  UNION ALL
- SELECT 'Product', CAST(h.ProductID AS CHAR), h.HistoryID, h.ValidFrom, h.Operation, h.ChangedByLogin, h.ChangedByUserID, h.TransactionID,
+ SELECT 'Product', CAST(h.ProductID AS CHAR), h.HistoryID, h.ValidFrom, h.Operation,
+        h.ChangedByLogin, h.ChangedByUserID, h.ActingSystemLogin, h.ChangeSource, h.TransactionID,
         JSON_OBJECT('SKU', h.SKU, 'Description', h.Description, 'Vendor', v.VendorName,
                     'SerialRequired', h.SerialRequired, 'IsActive', h.IsActive)
  FROM ProductHistory h
  LEFT JOIN Vendor v ON v.VendorID = h.VendorID
  UNION ALL
- SELECT 'Vendor', CAST(h.VendorID AS CHAR), h.HistoryID, h.ValidFrom, h.Operation, h.ChangedByLogin, h.ChangedByUserID, h.TransactionID,
+ SELECT 'Vendor', CAST(h.VendorID AS CHAR), h.HistoryID, h.ValidFrom, h.Operation,
+        h.ChangedByLogin, h.ChangedByUserID, h.ActingSystemLogin, h.ChangeSource, h.TransactionID,
         JSON_OBJECT('VendorName', h.VendorName, 'ContactName', h.ContactName, 'ContactEmail', h.ContactEmail,
                     'Phone', h.Phone, 'IsActive', h.IsActive)
  FROM VendorHistory h
  UNION ALL
  SELECT 'SalesSummary', CONCAT(p.SKU, ' ', DATE_FORMAT(h.CalendarMonth, '%Y-%m')), h.HistoryID, h.ValidFrom, h.Operation,
-        h.ChangedByLogin, h.ChangedByUserID, h.TransactionID,
+        h.ChangedByLogin, h.ChangedByUserID, h.ActingSystemLogin, h.ChangeSource, h.TransactionID,
         JSON_OBJECT('UnitsSold', h.UnitsSold, 'SourceReference', h.SourceReference)
  FROM SalesSummaryHistory h
  LEFT JOIN Product p ON p.ProductID = h.ProductID
+ UNION ALL
+ SELECT 'WorkflowTransition', CAST(h.TransitionID AS CHAR), h.HistoryID, h.ValidFrom, h.Operation,
+        h.ChangedByLogin, h.ChangedByUserID, h.ActingSystemLogin, h.ChangeSource, h.TransactionID,
+        JSON_OBJECT('EntityName', h.EntityName, 'ActionCode', h.ActionCode, 'ActionLabel', h.ActionLabel,
+                    'FromStatus', fs.Code, 'ToStatus', ts.Code, 'RequiredRole', rr.RoleCode,
+                    'ProcedureName', h.ProcedureName, 'DisplayOrder', h.DisplayOrder, 'IsActive', h.IsActive)
+ FROM WorkflowTransitionHistory h
+ LEFT JOIN ReferenceValue fs ON fs.ReferenceValueID = h.FromStatusID
+ LEFT JOIN ReferenceValue ts ON ts.ReferenceValueID = h.ToStatusID
+ LEFT JOIN Role rr ON rr.RoleID = h.RequiredRoleID
+ UNION ALL
+ SELECT 'WorkflowActionField', CAST(h.ActionFieldID AS CHAR), h.HistoryID, h.ValidFrom, h.Operation,
+        h.ChangedByLogin, h.ChangedByUserID, h.ActingSystemLogin, h.ChangeSource, h.TransactionID,
+        JSON_OBJECT('EntityName', h.EntityName, 'ActionCode', h.ActionCode, 'FieldName', h.FieldName,
+                    'FieldLabel', h.FieldLabel, 'FieldType', h.FieldType, 'IndicatorDomain', h.IndicatorDomain,
+                    'IsRequired', h.IsRequired, 'MinValue', h.MinValue, 'IsActive', h.IsActive)
+ FROM WorkflowActionFieldHistory h
+ UNION ALL
+ SELECT 'RoleEntitlement', CAST(h.EntitlementID AS CHAR), h.HistoryID, h.ValidFrom, h.Operation,
+        h.ChangedByLogin, h.ChangedByUserID, h.ActingSystemLogin, h.ChangeSource, h.TransactionID,
+        JSON_OBJECT('Role', rl.RoleCode, 'AssetType', h.AssetType, 'AssetName', h.AssetName,
+                    'PrivilegeList', h.PrivilegeList, 'ColumnScope', h.ColumnScope, 'IsActive', h.IsActive)
+ FROM RoleEntitlementHistory h
+ LEFT JOIN Role rl ON rl.RoleID = h.RoleID
 ), compared AS (
  SELECT v.*, LAG(v.Snapshot) OVER (PARTITION BY v.Entity, v.EntityKey ORDER BY v.ValidFrom, v.HistoryID) AS PrevSnapshot
  FROM versions v
 ), cells AS (
- SELECT c.Entity, c.EntityKey, c.HistoryID, c.ValidFrom, c.Operation, c.ChangedByLogin, c.ChangedByUserID,
+ SELECT c.Entity, c.EntityKey, c.HistoryID, c.ValidFrom, c.Operation,
+        c.ChangedByLogin, c.ChangedByUserID, c.ActingSystemLogin, c.ChangeSource,
         c.TransactionID, k.AttributeSeq, k.AttributeName,
         CASE c.Operation WHEN 'I' THEN NULL WHEN 'D' THEN JSON_EXTRACT(c.Snapshot, CONCAT('$.', k.AttributeName))
              ELSE JSON_EXTRACT(c.PrevSnapshot, CONCAT('$.', k.AttributeName)) END AS OldJson,
@@ -170,6 +210,7 @@ SELECT x.ValidFrom AS EventAt, x.Entity, x.EntityKey,
        IF(JSON_TYPE(x.OldJson) = 'NULL', NULL, JSON_UNQUOTE(x.OldJson)) AS OldValue,
        IF(JSON_TYPE(x.NewJson) = 'NULL', NULL, JSON_UNQUOTE(x.NewJson)) AS NewValue,
        COALESCE(u.DisplayName, x.ChangedByLogin) AS ChangedBy, x.ChangedByLogin,
+       x.ActingSystemLogin, x.ChangeSource,
        x.TransactionID, x.HistoryID, x.AttributeSeq
 FROM cells x
 LEFT JOIN AppUser u ON u.UserID = x.ChangedByUserID
@@ -230,7 +271,8 @@ BEGIN
         GREATEST(CEIL(v_total / p_page_size), 1) AS TotalPages, v_is_manager AS IncludesFinancial;
 
  SELECT t.EventAt, t.LineNumber, t.Entity, t.EntityKey, t.EventType, t.AttributeName,
-        t.OldValue, t.NewValue, t.ChangedBy, t.BusinessAction, t.TransactionID
+        t.OldValue, t.NewValue, t.ChangedBy, t.BusinessAction, t.TransactionID,
+        t.ActingSystemLogin, t.ChangeSource
  FROM vw_item_audit_trail t
  WHERE t.ReturnID = v_return_id
    AND (p_line_number IS NULL OR t.LineNumber = p_line_number)

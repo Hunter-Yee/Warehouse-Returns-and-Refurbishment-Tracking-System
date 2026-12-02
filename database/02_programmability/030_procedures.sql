@@ -1,9 +1,133 @@
--- Warehouse Returns: first controlled business procedures (MySQL 8.0.16+)
--- RUN AFTER schema, reference data and staff accounts; run before triggers.
--- IMPORTANT: USER() login must match an ACTIVE AppUser.LoginIdentifier.
--- Create separate limited local MySQL logins matching wr_inspector01/wr_manager01/wr_receiving01.
--- Do not call as root for business-role testing. Direct table grants must be limited separately.
+-- Warehouse Returns: controlled business procedures (MySQL 8.0.16+)
+-- RUN AFTER schema, reference/workflow metadata, and staff accounts; run before triggers.
+-- Actor identity comes from fn_audit_login() (either direct MySQL staff login or
+-- wr_app_service acting on behalf of an authenticated AppUser via sp_set_app_context).
 DELIMITER $$
+
+-- ---------------------------------------------------------------------------
+-- Two-identity context procedures for the Application Service (Scorecard Principle 3A).
+-- Only wr_app_service may set or clear on-behalf-of context; direct staff logins cannot spoof it.
+
+DROP PROCEDURE IF EXISTS sp_set_app_context$$
+CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_set_app_context(
+ IN p_login VARCHAR(100),
+ IN p_source VARCHAR(24)
+)
+SQL SECURITY DEFINER
+BEGIN
+ DECLARE v_user_id INT UNSIGNED DEFAULT NULL;
+ DECLARE v_display VARCHAR(150) DEFAULT NULL;
+ DECLARE v_source VARCHAR(24);
+ DECLARE v_roles VARCHAR(255) DEFAULT NULL;
+
+ IF SUBSTRING_INDEX(USER(), '@', 1) <> 'wr_app_service' THEN
+  SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Only the application service account may set on-behalf-of context';
+ END IF;
+
+ SET p_login = TRIM(p_login);
+ SET v_source = UPPER(COALESCE(NULLIF(TRIM(p_source), ''), 'UI'));
+ IF v_source NOT IN ('UI', 'API', 'BATCH') THEN
+  SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='Change source must be UI, API, or BATCH';
+ END IF;
+
+ SELECT u.UserID, u.DisplayName, GROUP_CONCAT(r.RoleCode ORDER BY r.RoleCode SEPARATOR ',')
+ INTO v_user_id, v_display, v_roles
+ FROM AppUser u
+ JOIN UserRole ur ON ur.UserID = u.UserID
+ JOIN Role r ON r.RoleID = ur.RoleID AND r.IsActive = 1
+ WHERE u.LoginIdentifier = p_login AND u.IsActive = 1
+ GROUP BY u.UserID, u.DisplayName
+ LIMIT 1;
+
+ IF v_user_id IS NULL THEN
+  SET @wr_on_behalf_of = NULL;
+  SET @wr_change_source = NULL;
+  SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Active staff user with an active role required';
+ END IF;
+
+ SET @wr_on_behalf_of = p_login;
+ SET @wr_change_source = v_source;
+ SELECT v_user_id AS UserID, p_login AS LoginIdentifier, v_display AS DisplayName,
+        v_roles AS Roles, v_source AS ChangeSource;
+END$$
+
+DROP PROCEDURE IF EXISTS sp_clear_app_context$$
+CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_clear_app_context()
+SQL SECURITY DEFINER
+BEGIN
+ SET @wr_on_behalf_of = NULL;
+ SET @wr_change_source = NULL;
+END$$
+
+-- ---------------------------------------------------------------------------
+-- Internal shared helpers (NOT granted to any application role).
+
+DROP PROCEDURE IF EXISTS sp_internal_resolve_actor$$
+CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_internal_resolve_actor(
+ IN p_role_code VARCHAR(32),
+ OUT p_actor_id INT UNSIGNED
+)
+SQL SECURITY DEFINER
+READS SQL DATA
+BEGIN
+ DECLARE v_msg VARCHAR(128);
+ DECLARE v_login VARCHAR(100);
+ SET p_actor_id = NULL;
+ SET v_login = fn_audit_login();
+ IF v_login IS NOT NULL THEN
+  SELECT u.UserID INTO p_actor_id
+  FROM AppUser u
+  JOIN UserRole ur ON ur.UserID = u.UserID
+  JOIN Role r ON r.RoleID = ur.RoleID
+  WHERE u.LoginIdentifier = v_login
+    AND u.IsActive = 1 AND r.IsActive = 1 AND r.RoleCode = p_role_code
+  LIMIT 1;
+ END IF;
+ IF p_actor_id IS NULL THEN
+  SET v_msg = CONCAT('Active ', p_role_code, ' login required');
+  SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT=v_msg;
+ END IF;
+END$$
+
+DROP PROCEDURE IF EXISTS sp_internal_validate_transition$$
+CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_internal_validate_transition(
+ IN p_entity VARCHAR(32),
+ IN p_action_code VARCHAR(40),
+ IN p_from_status_id INT UNSIGNED,
+ IN p_to_status_id INT UNSIGNED,
+ IN p_actor_id INT UNSIGNED
+)
+SQL SECURITY DEFINER
+READS SQL DATA
+BEGIN
+ DECLARE v_transition_id INT UNSIGNED DEFAULT NULL;
+ DECLARE v_req_role_id INT UNSIGNED DEFAULT NULL;
+
+ SELECT wt.TransitionID, wt.RequiredRoleID
+ INTO v_transition_id, v_req_role_id
+ FROM WorkflowTransition wt
+ WHERE wt.EntityName = p_entity
+   AND wt.ActionCode = p_action_code
+   AND wt.FromStatusID <=> p_from_status_id
+   AND wt.ToStatusID = p_to_status_id
+   AND wt.IsActive = 1
+ LIMIT 1;
+
+ IF v_transition_id IS NULL THEN
+  SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Workflow transition is disabled or not permitted';
+ END IF;
+
+ IF NOT EXISTS (
+  SELECT 1 FROM UserRole ur
+  JOIN Role r ON r.RoleID = ur.RoleID
+  WHERE ur.UserID = p_actor_id AND ur.RoleID = v_req_role_id AND r.IsActive = 1
+ ) THEN
+  SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Actor does not hold required workflow transition role';
+ END IF;
+END$$
+
+-- ---------------------------------------------------------------------------
+-- Return Intake
 
 DROP PROCEDURE IF EXISTS sp_register_return$$
 CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_register_return(
@@ -32,15 +156,7 @@ BEGIN
  SET p_external_ref = TRIM(p_external_ref);
  START TRANSACTION;
 
- SELECT u.UserID INTO v_actor FROM AppUser u
- JOIN UserRole ur ON ur.UserID=u.UserID
- JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1)
-   AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Receiving'
- LIMIT 1;
- IF v_actor IS NULL THEN
-  SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Active Receiving login required';
- END IF;
+ CALL sp_internal_resolve_actor('Receiving', v_actor);
 
  IF p_external_ref IS NULL OR TRIM(p_external_ref)='' THEN
   SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='External reference is required';
@@ -64,6 +180,8 @@ BEGIN
  IF v_status_id IS NULL THEN
   SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='Missing active AwaitingInspection status';
  END IF;
+
+ CALL sp_internal_validate_transition('ReturnItem', 'REGISTER_RETURN', NULL, v_status_id, v_actor);
 
  INSERT INTO ReturnHeader(ExternalReference, ReceivedAt, ReceivingUserID)
  VALUES (p_external_ref, UTC_TIMESTAMP(6), v_actor);
@@ -155,6 +273,9 @@ BEGIN
  );
 END$$
 
+-- ---------------------------------------------------------------------------
+-- Inspections & Disposition Approval
+
 DROP PROCEDURE IF EXISTS sp_record_initial_inspection$$
 CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_record_initial_inspection(
  IN p_return_id INT UNSIGNED,
@@ -166,6 +287,7 @@ CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_record_initial_inspection(
 SQL SECURITY DEFINER
 BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL;
+ DECLARE v_status_id INT UNSIGNED DEFAULT NULL;
  DECLARE v_status VARCHAR(32) DEFAULT NULL;
  DECLARE v_grade INT UNSIGNED DEFAULT NULL;
  DECLARE v_result INT UNSIGNED DEFAULT NULL;
@@ -175,19 +297,16 @@ BEGIN
  DECLARE v_tx VARCHAR(64);
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  START TRANSACTION;
- SELECT u.UserID INTO v_actor FROM AppUser u
- JOIN UserRole ur ON ur.UserID=u.UserID
- JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1)
-   AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Inspector'
- LIMIT 1;
- IF v_actor IS NULL THEN SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Active Inspector login required'; END IF;
- SELECT rv.Code INTO v_status FROM ReturnItem i
+
+ CALL sp_internal_resolve_actor('Inspector', v_actor);
+
+ SELECT i.ItemStatusID, rv.Code INTO v_status_id, v_status FROM ReturnItem i
  JOIN ReferenceValue rv ON rv.ReferenceValueID=i.ItemStatusID AND rv.Domain='ItemStatus'
  WHERE i.ReturnID=p_return_id AND i.LineNumber=p_line_number FOR UPDATE;
  IF v_status IS NULL OR v_status <> 'AwaitingInspection' THEN
   SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Item must be awaiting initial inspection';
  END IF;
+
  SELECT ReferenceValueID INTO v_grade FROM ReferenceValue
  WHERE Domain='ConditionGrade' AND Code=p_grade_code AND IsActive=1 LIMIT 1;
  SELECT ReferenceValueID INTO v_result FROM ReferenceValue
@@ -197,15 +316,22 @@ BEGIN
  IF v_grade IS NULL OR v_result IS NULL OR v_type IS NULL THEN
   SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='Invalid or inactive inspection reference value';
  END IF;
+
+ IF p_result_code IN ('Pass','Fail') THEN
+  SELECT ReferenceValueID INTO v_next_status FROM ReferenceValue
+  WHERE Domain='ItemStatus' AND Code='AwaitingDecision' AND IsActive=1 LIMIT 1;
+  IF v_next_status IS NULL THEN SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='Missing active AwaitingDecision status'; END IF;
+  CALL sp_internal_validate_transition('ReturnItem', 'INITIAL_INSPECT_CONCLUSIVE', v_status_id, v_next_status, v_actor);
+ ELSE
+  CALL sp_internal_validate_transition('ReturnItem', 'INITIAL_INSPECT_INCONCLUSIVE', v_status_id, v_status_id, v_actor);
+ END IF;
+
  INSERT INTO Inspection (ReturnID,LineNumber,InspectorUserID,InspectedAt,
  InspectionTypeID,ConditionGradeID,InspectionResultID,Notes,WorkOrderNumber)
  VALUES (p_return_id,p_line_number,v_actor,UTC_TIMESTAMP(6),v_type,v_grade,v_result,p_notes,NULL);
  SET v_inspection_id=LAST_INSERT_ID();
  SET v_tx=fn_audit_transaction_id();
  IF p_result_code IN ('Pass','Fail') THEN
-  SELECT ReferenceValueID INTO v_next_status FROM ReferenceValue
-  WHERE Domain='ItemStatus' AND Code='AwaitingDecision' AND IsActive=1 LIMIT 1;
-  IF v_next_status IS NULL THEN SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='Missing active AwaitingDecision status'; END IF;
   UPDATE ReturnItem SET ItemStatusID=v_next_status
   WHERE ReturnID=p_return_id AND LineNumber=p_line_number;
  END IF;
@@ -229,9 +355,11 @@ CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_approve_disposition(
 SQL SECURITY DEFINER
 BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL;
+ DECLARE v_status_id INT UNSIGNED DEFAULT NULL;
  DECLARE v_status VARCHAR(32) DEFAULT NULL;
  DECLARE v_outcome_id INT UNSIGNED DEFAULT NULL;
  DECLARE v_new_status_id INT UNSIGNED DEFAULT NULL;
+ DECLARE v_action_code VARCHAR(40) DEFAULT NULL;
  DECLARE v_inspection_grade VARCHAR(32) DEFAULT NULL;
  DECLARE v_inspection_result VARCHAR(32) DEFAULT NULL;
  DECLARE v_inspection_type VARCHAR(32) DEFAULT NULL;
@@ -240,12 +368,10 @@ BEGIN
  DECLARE v_tx VARCHAR(64);
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  START TRANSACTION;
- SELECT u.UserID INTO v_actor FROM AppUser u JOIN UserRole ur ON ur.UserID=u.UserID
- JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1) AND u.IsActive=1 AND r.IsActive=1
- AND r.RoleCode='Manager' LIMIT 1;
- IF v_actor IS NULL THEN SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Active Manager login required'; END IF;
- SELECT s.Code INTO v_status FROM ReturnItem i
+
+ CALL sp_internal_resolve_actor('Manager', v_actor);
+
+ SELECT i.ItemStatusID, s.Code INTO v_status_id, v_status FROM ReturnItem i
  JOIN ReferenceValue s ON s.ReferenceValueID=i.ItemStatusID AND s.Domain='ItemStatus'
  WHERE i.ReturnID=p_return_id AND i.LineNumber=p_line_number FOR UPDATE;
  IF v_status IS NULL OR v_status <> 'AwaitingDecision' THEN
@@ -265,6 +391,12 @@ BEGIN
  AND IsActive=1 LIMIT 1;
  IF v_outcome_id IS NULL OR v_new_status_id IS NULL THEN
   SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='Missing active disposition/status'; END IF;
+
+ SET v_action_code = CASE p_outcome
+  WHEN 'Repair' THEN 'APPROVE_REPAIR' WHEN 'Restock' THEN 'APPROVE_RESTOCK'
+  WHEN 'Liquidate' THEN 'APPROVE_LIQUIDATE' WHEN 'Dispose' THEN 'APPROVE_DISPOSE' END;
+ CALL sp_internal_validate_transition('ReturnItem', v_action_code, v_status_id, v_new_status_id, v_actor);
+
  -- Most recent inspection determines eligibility; tie-break on InspectionID.
  SELECT g.Code,res.Code,typ.Code,ins.WorkOrderNumber
  INTO v_inspection_grade,v_inspection_result,v_inspection_type,v_inspection_order
@@ -303,9 +435,9 @@ BEGIN
  JSON_OBJECT('Outcome',p_outcome,'Amount',IF(p_outcome='Repair',NULL,p_amount)),v_tx);
  COMMIT;
 END$$
-DELIMITER ;
 
-DELIMITER $$
+-- ---------------------------------------------------------------------------
+-- Repair Orders & Post-Repair / Final Inspections
 
 DROP PROCEDURE IF EXISTS sp_assign_repair$$
 CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_assign_repair(IN p_return_id INT UNSIGNED, IN p_line SMALLINT UNSIGNED, IN p_technician_id INT UNSIGNED)
@@ -318,9 +450,9 @@ BEGIN
  DECLARE v_status_id INT UNSIGNED;
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  START TRANSACTION;
- SELECT u.UserID INTO v_actor FROM AppUser u JOIN UserRole ur ON ur.UserID=u.UserID JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1) AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Manager' LIMIT 1;
- IF v_actor IS NULL THEN SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Manager login required'; END IF;
+
+ CALL sp_internal_resolve_actor('Manager', v_actor);
+
  SELECT rv.Code INTO v_state FROM ReturnItem i JOIN ReferenceValue rv ON rv.ReferenceValueID=i.ItemStatusID
  WHERE i.ReturnID=p_return_id AND i.LineNumber=p_line FOR UPDATE;
  IF v_state IS NULL OR v_state <> 'ApprovedForRepair' THEN SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Item must be approved for repair'; END IF;
@@ -333,6 +465,7 @@ BEGIN
  SELECT COALESCE(MAX(WorkOrderNumber),0)+1 INTO v_next FROM WorkOrder WHERE ReturnID=p_return_id AND LineNumber=p_line;
  SELECT ReferenceValueID INTO v_status_id FROM ReferenceValue WHERE Domain='WorkOrderStatus' AND Code='Open' AND IsActive=1;
  IF v_status_id IS NULL THEN SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='Open status missing'; END IF;
+ CALL sp_internal_validate_transition('WorkOrder', 'ASSIGN_REPAIR', NULL, v_status_id, v_actor);
  INSERT INTO WorkOrder(ReturnID,LineNumber,WorkOrderNumber,AssignedTechnicianUserID,WorkOrderStatusID,CreatedAt,TotalLaborCost,TotalPartsCost)
  VALUES(p_return_id,p_line,v_next,p_technician_id,v_status_id,UTC_TIMESTAMP(6),0,0);
  INSERT INTO AuditLog(UserID,RecordedAt,Action,EntityName,RecordKey,OldValues,NewValues,TransactionID)
@@ -346,17 +479,17 @@ DROP PROCEDURE IF EXISTS sp_start_repair$$
 CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_start_repair(IN p_return_id INT UNSIGNED, IN p_line SMALLINT UNSIGNED, IN p_order INT UNSIGNED)
 SQL SECURITY DEFINER
 BEGIN
- DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_state VARCHAR(32) DEFAULT NULL;
- DECLARE v_order_state VARCHAR(32) DEFAULT NULL; DECLARE v_owner INT UNSIGNED DEFAULT NULL;
+ DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_state_id INT UNSIGNED DEFAULT NULL; DECLARE v_state VARCHAR(32) DEFAULT NULL;
+ DECLARE v_order_state_id INT UNSIGNED DEFAULT NULL; DECLARE v_order_state VARCHAR(32) DEFAULT NULL; DECLARE v_owner INT UNSIGNED DEFAULT NULL;
  DECLARE v_wstatus INT UNSIGNED; DECLARE v_istatus INT UNSIGNED;
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  START TRANSACTION;
- SELECT u.UserID INTO v_actor FROM AppUser u JOIN UserRole ur ON ur.UserID=u.UserID JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1) AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Technician' LIMIT 1;
- IF v_actor IS NULL THEN SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Technician login required'; END IF;
- SELECT s.Code INTO v_state FROM ReturnItem i JOIN ReferenceValue s ON s.ReferenceValueID=i.ItemStatusID
+
+ CALL sp_internal_resolve_actor('Technician', v_actor);
+
+ SELECT i.ItemStatusID, s.Code INTO v_state_id, v_state FROM ReturnItem i JOIN ReferenceValue s ON s.ReferenceValueID=i.ItemStatusID
  WHERE i.ReturnID=p_return_id AND i.LineNumber=p_line FOR UPDATE;
- SELECT w.AssignedTechnicianUserID, s.Code INTO v_owner,v_order_state FROM WorkOrder w
+ SELECT w.AssignedTechnicianUserID, w.WorkOrderStatusID, s.Code INTO v_owner, v_order_state_id, v_order_state FROM WorkOrder w
  JOIN ReferenceValue s ON s.ReferenceValueID=w.WorkOrderStatusID
  WHERE w.ReturnID=p_return_id AND w.LineNumber=p_line AND w.WorkOrderNumber=p_order FOR UPDATE;
  IF v_state IS NULL OR v_state <> 'ApprovedForRepair' OR v_owner IS NULL OR v_owner<>v_actor OR v_order_state<>'Open'
@@ -364,6 +497,8 @@ BEGIN
  SELECT ReferenceValueID INTO v_wstatus FROM ReferenceValue WHERE Domain='WorkOrderStatus' AND Code='InProgress' AND IsActive=1;
  SELECT ReferenceValueID INTO v_istatus FROM ReferenceValue WHERE Domain='ItemStatus' AND Code='InRepair' AND IsActive=1;
  IF v_wstatus IS NULL OR v_istatus IS NULL THEN SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='Required status missing'; END IF;
+ CALL sp_internal_validate_transition('WorkOrder', 'START_REPAIR', v_order_state_id, v_wstatus, v_actor);
+ CALL sp_internal_validate_transition('ReturnItem', 'START_REPAIR', v_state_id, v_istatus, v_actor);
  UPDATE WorkOrder SET WorkOrderStatusID=v_wstatus,StartedAt=UTC_TIMESTAMP(6) WHERE ReturnID=p_return_id AND LineNumber=p_line AND WorkOrderNumber=p_order;
  UPDATE ReturnItem SET ItemStatusID=v_istatus WHERE ReturnID=p_return_id AND LineNumber=p_line;
  INSERT INTO AuditLog(UserID,RecordedAt,Action,EntityName,RecordKey,OldValues,NewValues,TransactionID)
@@ -377,18 +512,18 @@ CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_complete_repair(IN p_return_i
  IN p_details TEXT, IN p_labor DECIMAL(12,2), IN p_parts DECIMAL(12,2))
 SQL SECURITY DEFINER
 BEGIN
- DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_state VARCHAR(32) DEFAULT NULL;
- DECLARE v_order_state VARCHAR(32) DEFAULT NULL; DECLARE v_owner INT UNSIGNED DEFAULT NULL;
+ DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_state_id INT UNSIGNED DEFAULT NULL; DECLARE v_state VARCHAR(32) DEFAULT NULL;
+ DECLARE v_order_state_id INT UNSIGNED DEFAULT NULL; DECLARE v_order_state VARCHAR(32) DEFAULT NULL; DECLARE v_owner INT UNSIGNED DEFAULT NULL;
  DECLARE v_wstatus INT UNSIGNED; DECLARE v_istatus INT UNSIGNED;
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  IF p_labor IS NULL OR p_parts IS NULL OR p_labor<0 OR p_parts<0 THEN SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='Costs must be nonnegative'; END IF;
  START TRANSACTION;
- SELECT u.UserID INTO v_actor FROM AppUser u JOIN UserRole ur ON ur.UserID=u.UserID JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1) AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Technician' LIMIT 1;
- IF v_actor IS NULL THEN SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Technician login required'; END IF;
- SELECT s.Code INTO v_state FROM ReturnItem i JOIN ReferenceValue s ON s.ReferenceValueID=i.ItemStatusID
+
+ CALL sp_internal_resolve_actor('Technician', v_actor);
+
+ SELECT i.ItemStatusID, s.Code INTO v_state_id, v_state FROM ReturnItem i JOIN ReferenceValue s ON s.ReferenceValueID=i.ItemStatusID
  WHERE i.ReturnID=p_return_id AND i.LineNumber=p_line FOR UPDATE;
- SELECT w.AssignedTechnicianUserID,s.Code INTO v_owner,v_order_state FROM WorkOrder w
+ SELECT w.AssignedTechnicianUserID, w.WorkOrderStatusID, s.Code INTO v_owner, v_order_state_id, v_order_state FROM WorkOrder w
  JOIN ReferenceValue s ON s.ReferenceValueID=w.WorkOrderStatusID
  WHERE w.ReturnID=p_return_id AND w.LineNumber=p_line AND w.WorkOrderNumber=p_order FOR UPDATE;
  IF v_state IS NULL OR v_state<>'InRepair' OR v_owner IS NULL OR v_owner<>v_actor OR v_order_state<>'InProgress'
@@ -396,6 +531,8 @@ BEGIN
  SELECT ReferenceValueID INTO v_wstatus FROM ReferenceValue WHERE Domain='WorkOrderStatus' AND Code='Completed' AND IsActive=1;
  SELECT ReferenceValueID INTO v_istatus FROM ReferenceValue WHERE Domain='ItemStatus' AND Code='AwaitingFinalInspection' AND IsActive=1;
  IF v_wstatus IS NULL OR v_istatus IS NULL THEN SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='Required status missing'; END IF;
+ CALL sp_internal_validate_transition('WorkOrder', 'COMPLETE_REPAIR', v_order_state_id, v_wstatus, v_actor);
+ CALL sp_internal_validate_transition('ReturnItem', 'COMPLETE_REPAIR', v_state_id, v_istatus, v_actor);
  UPDATE WorkOrder SET WorkOrderStatusID=v_wstatus,CompletedAt=UTC_TIMESTAMP(6),WorkDetails=p_details,TotalLaborCost=p_labor,TotalPartsCost=p_parts
  WHERE ReturnID=p_return_id AND LineNumber=p_line AND WorkOrderNumber=p_order;
  UPDATE ReturnItem SET ItemStatusID=v_istatus WHERE ReturnID=p_return_id AND LineNumber=p_line;
@@ -410,17 +547,17 @@ CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_record_postrepair_inspection(
  IN p_order INT UNSIGNED, IN p_grade VARCHAR(32), IN p_result VARCHAR(32), IN p_notes TEXT)
 SQL SECURITY DEFINER
 BEGIN
- DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_state VARCHAR(32) DEFAULT NULL;
+ DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_state_id INT UNSIGNED DEFAULT NULL; DECLARE v_state VARCHAR(32) DEFAULT NULL;
  DECLARE v_order_completed DATETIME(6) DEFAULT NULL; DECLARE v_latest INT UNSIGNED DEFAULT NULL;
  DECLARE v_grade_id INT UNSIGNED DEFAULT NULL; DECLARE v_result_id INT UNSIGNED DEFAULT NULL;
  DECLARE v_type_id INT UNSIGNED DEFAULT NULL; DECLARE v_next INT UNSIGNED DEFAULT NULL;
  DECLARE v_inspection INT UNSIGNED;
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  START TRANSACTION;
- SELECT u.UserID INTO v_actor FROM AppUser u JOIN UserRole ur ON ur.UserID=u.UserID JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1) AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Inspector' LIMIT 1;
- IF v_actor IS NULL THEN SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Inspector login required'; END IF;
- SELECT s.Code INTO v_state FROM ReturnItem i JOIN ReferenceValue s ON s.ReferenceValueID=i.ItemStatusID
+
+ CALL sp_internal_resolve_actor('Inspector', v_actor);
+
+ SELECT i.ItemStatusID, s.Code INTO v_state_id, v_state FROM ReturnItem i JOIN ReferenceValue s ON s.ReferenceValueID=i.ItemStatusID
  WHERE i.ReturnID=p_return_id AND i.LineNumber=p_line FOR UPDATE;
  IF v_state IS NULL OR v_state<>'AwaitingFinalInspection' THEN SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Item not awaiting repair inspection'; END IF;
  SELECT CompletedAt INTO v_order_completed FROM WorkOrder WHERE ReturnID=p_return_id AND LineNumber=p_line AND WorkOrderNumber=p_order;
@@ -431,13 +568,18 @@ BEGIN
  SELECT ReferenceValueID INTO v_result_id FROM ReferenceValue WHERE Domain='InspectionResult' AND Code=p_result AND IsActive=1;
  SELECT ReferenceValueID INTO v_type_id FROM ReferenceValue WHERE Domain='InspectionType' AND Code='PostRepair' AND IsActive=1;
  IF v_grade_id IS NULL OR v_result_id IS NULL OR v_type_id IS NULL THEN SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='Invalid inspection grade/result/type'; END IF;
+ IF p_result IN ('Pass','Fail') THEN
+  SELECT ReferenceValueID INTO v_next FROM ReferenceValue WHERE Domain='ItemStatus' AND Code='AwaitingDecision' AND IsActive=1;
+  IF v_next IS NULL THEN SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='AwaitingDecision status missing'; END IF;
+  CALL sp_internal_validate_transition('ReturnItem', 'POSTREPAIR_INSPECT_CONCLUSIVE', v_state_id, v_next, v_actor);
+ ELSE
+  CALL sp_internal_validate_transition('ReturnItem', 'POSTREPAIR_INSPECT_INCONCLUSIVE', v_state_id, v_state_id, v_actor);
+ END IF;
  INSERT INTO Inspection(ReturnID,LineNumber,InspectorUserID,InspectedAt,InspectionTypeID,ConditionGradeID,InspectionResultID,Notes,WorkOrderNumber)
  VALUES(p_return_id,p_line,v_actor,UTC_TIMESTAMP(6),v_type_id,v_grade_id,v_result_id,p_notes,p_order);
  SET v_inspection=LAST_INSERT_ID();
  IF p_result IN ('Pass','Fail') THEN
- SELECT ReferenceValueID INTO v_next FROM ReferenceValue WHERE Domain='ItemStatus' AND Code='AwaitingDecision' AND IsActive=1;
- IF v_next IS NULL THEN SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='AwaitingDecision status missing'; END IF;
- UPDATE ReturnItem SET ItemStatusID=v_next WHERE ReturnID=p_return_id AND LineNumber=p_line;
+  UPDATE ReturnItem SET ItemStatusID=v_next WHERE ReturnID=p_return_id AND LineNumber=p_line;
  END IF;
  INSERT INTO AuditLog(UserID,RecordedAt,Action,EntityName,RecordKey,OldValues,NewValues,TransactionID)
  VALUES(v_actor,UTC_TIMESTAMP(6),'INSPECTION_CREATED','Inspection',JSON_OBJECT('InspectionID',v_inspection),NULL,
@@ -460,6 +602,7 @@ CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_record_final_inspection(
 SQL SECURITY DEFINER
 BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL;
+ DECLARE v_state_id INT UNSIGNED DEFAULT NULL;
  DECLARE v_state VARCHAR(32) DEFAULT NULL;
  DECLARE v_latest INT UNSIGNED DEFAULT NULL;
  DECLARE v_grade_id INT UNSIGNED DEFAULT NULL;
@@ -471,17 +614,9 @@ BEGIN
 
  START TRANSACTION;
 
- SELECT u.UserID INTO v_actor FROM AppUser u
- JOIN UserRole ur ON ur.UserID=u.UserID
- JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1)
-   AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Inspector'
- LIMIT 1;
- IF v_actor IS NULL THEN
-  SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Inspector login required';
- END IF;
+ CALL sp_internal_resolve_actor('Inspector', v_actor);
 
- SELECT s.Code INTO v_state FROM ReturnItem i
+ SELECT i.ItemStatusID, s.Code INTO v_state_id, v_state FROM ReturnItem i
  JOIN ReferenceValue s ON s.ReferenceValueID=i.ItemStatusID
  WHERE i.ReturnID=p_return_id AND i.LineNumber=p_line FOR UPDATE;
  IF v_state IS NULL OR v_state NOT IN ('AwaitingFinalInspection','AwaitingDecision') THEN
@@ -502,16 +637,24 @@ BEGIN
   SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='Invalid inspection grade/result/type';
  END IF;
 
- INSERT INTO Inspection(ReturnID,LineNumber,InspectorUserID,InspectedAt,InspectionTypeID,ConditionGradeID,InspectionResultID,Notes,WorkOrderNumber)
- VALUES(p_return_id,p_line,v_actor,UTC_TIMESTAMP(6),v_type_id,v_grade_id,v_result_id,p_notes,v_latest);
- SET v_inspection=LAST_INSERT_ID();
-
  IF v_state = 'AwaitingFinalInspection' AND p_result IN ('Pass','Fail') THEN
   SELECT ReferenceValueID INTO v_next FROM ReferenceValue
   WHERE Domain='ItemStatus' AND Code='AwaitingDecision' AND IsActive=1;
   IF v_next IS NULL THEN
    SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='AwaitingDecision status missing';
   END IF;
+  CALL sp_internal_validate_transition('ReturnItem', 'FINAL_INSPECT_REPAIRED', v_state_id, v_next, v_actor);
+ ELSEIF v_state = 'AwaitingFinalInspection' THEN
+  CALL sp_internal_validate_transition('ReturnItem', 'FINAL_INSPECT_INCONCLUSIVE', v_state_id, v_state_id, v_actor);
+ ELSE
+  CALL sp_internal_validate_transition('ReturnItem', 'FINAL_INSPECT_RECHECK', v_state_id, v_state_id, v_actor);
+ END IF;
+
+ INSERT INTO Inspection(ReturnID,LineNumber,InspectorUserID,InspectedAt,InspectionTypeID,ConditionGradeID,InspectionResultID,Notes,WorkOrderNumber)
+ VALUES(p_return_id,p_line,v_actor,UTC_TIMESTAMP(6),v_type_id,v_grade_id,v_result_id,p_notes,v_latest);
+ SET v_inspection=LAST_INSERT_ID();
+
+ IF v_state = 'AwaitingFinalInspection' AND p_result IN ('Pass','Fail') THEN
   UPDATE ReturnItem SET ItemStatusID=v_next
   WHERE ReturnID=p_return_id AND LineNumber=p_line;
  END IF;
@@ -525,6 +668,9 @@ BEGIN
  SELECT v_inspection AS InspectionID;
 END$$
 
+-- ---------------------------------------------------------------------------
+-- Physical Movements
+
 DROP PROCEDURE IF EXISTS sp_move_item$$
 CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_move_item(IN p_return_id INT UNSIGNED, IN p_line SMALLINT UNSIGNED,
  IN p_source INT UNSIGNED, IN p_destination INT UNSIGNED, IN p_type VARCHAR(32), IN p_notes TEXT)
@@ -534,20 +680,23 @@ BEGIN
  DECLARE v_current INT UNSIGNED DEFAULT NULL; DECLARE v_move_type INT UNSIGNED DEFAULT NULL;
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  START TRANSACTION;
- SELECT u.UserID INTO v_actor FROM AppUser u JOIN UserRole ur ON ur.UserID=u.UserID JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1) AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Receiving' LIMIT 1;
- IF v_actor IS NULL THEN SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Receiving login required'; END IF;
+
+ CALL sp_internal_resolve_actor('Receiving', v_actor);
+
  SELECT CurrentLocationID INTO v_current FROM ReturnItem WHERE ReturnID=p_return_id AND LineNumber=p_line FOR UPDATE;
  IF v_current IS NULL OR v_current<>p_source OR p_source=p_destination THEN SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Invalid item/source/destination'; END IF;
  SELECT ReferenceValueID INTO v_move_type FROM ReferenceValue WHERE Domain='MovementType' AND Code=p_type AND IsActive=1;
  IF v_move_type IS NULL THEN SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='Invalid movement type'; END IF;
- -- BEFORE/AFTER triggers perform final destination/status checks, location update, and movement audit.
+ -- BEFORE/AFTER triggers perform workflow/destination/status checks, location update, and movement audit.
  INSERT INTO InventoryMovement(ReturnID,LineNumber,SourceLocationID,DestinationLocationID,MovedAt,MovedByUserID,MovementTypeID,Notes)
  VALUES(p_return_id,p_line,p_source,p_destination,UTC_TIMESTAMP(6),v_actor,v_move_type,p_notes);
  SET v_movement_id=LAST_INSERT_ID();
  COMMIT;
  SELECT v_movement_id AS MovementID;
 END$$
+
+-- ---------------------------------------------------------------------------
+-- Vendor Claims
 
 DROP PROCEDURE IF EXISTS sp_submit_claim$$
 CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_submit_claim(IN p_return_id INT UNSIGNED, IN p_line SMALLINT UNSIGNED,
@@ -559,9 +708,9 @@ BEGIN
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  IF p_requested IS NULL OR p_requested<=0 THEN SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='Claim amount must be positive'; END IF;
  START TRANSACTION;
- SELECT u.UserID INTO v_actor FROM AppUser u JOIN UserRole ur ON ur.UserID=u.UserID JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1) AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Manager' LIMIT 1;
- IF v_actor IS NULL THEN SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Manager login required'; END IF;
+
+ CALL sp_internal_resolve_actor('Manager', v_actor);
+
  SELECT i.CompletionAt,p.VendorID INTO v_completed,v_vendor FROM ReturnItem i JOIN Product p ON p.ProductID=i.ProductID
  WHERE i.ReturnID=p_return_id AND i.LineNumber=p_line FOR UPDATE;
  IF v_vendor IS NULL OR v_completed IS NOT NULL THEN SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Cannot claim missing or closed item'; END IF;
@@ -570,6 +719,7 @@ BEGIN
  END IF;
  SELECT ReferenceValueID INTO v_status FROM ReferenceValue WHERE Domain='ClaimStatus' AND Code='Submitted' AND IsActive=1;
  IF v_status IS NULL THEN SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='Submitted status missing'; END IF;
+ CALL sp_internal_validate_transition('VendorClaim', 'SUBMIT_CLAIM', NULL, v_status, v_actor);
  INSERT INTO VendorClaim(ReturnID,LineNumber,VendorID,RequestedAmount,ClaimStatusID,SubmittedAt,RecordedByUserID,ClaimReference)
  VALUES(p_return_id,p_line,v_vendor,p_requested,v_status,UTC_TIMESTAMP(6),v_actor,p_reference);
  INSERT INTO AuditLog(UserID,RecordedAt,Action,EntityName,RecordKey,OldValues,NewValues,TransactionID)
@@ -582,16 +732,17 @@ DROP PROCEDURE IF EXISTS sp_approve_claim$$
 CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_approve_claim(IN p_claim_id INT UNSIGNED)
 SQL SECURITY DEFINER
 BEGIN
- DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_old VARCHAR(32) DEFAULT NULL; DECLARE v_new INT UNSIGNED;
+ DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_old_id INT UNSIGNED DEFAULT NULL; DECLARE v_old VARCHAR(32) DEFAULT NULL; DECLARE v_new INT UNSIGNED;
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  START TRANSACTION;
- SELECT u.UserID INTO v_actor FROM AppUser u JOIN UserRole ur ON ur.UserID=u.UserID JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1) AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Manager' LIMIT 1;
- IF v_actor IS NULL THEN SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Manager login required'; END IF;
- SELECT s.Code INTO v_old FROM VendorClaim c JOIN ReferenceValue s ON s.ReferenceValueID=c.ClaimStatusID WHERE c.ClaimID=p_claim_id FOR UPDATE;
+
+ CALL sp_internal_resolve_actor('Manager', v_actor);
+
+ SELECT c.ClaimStatusID, s.Code INTO v_old_id, v_old FROM VendorClaim c JOIN ReferenceValue s ON s.ReferenceValueID=c.ClaimStatusID WHERE c.ClaimID=p_claim_id FOR UPDATE;
  IF v_old IS NULL OR v_old<>'Submitted' THEN SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Only submitted claims can be approved'; END IF;
  SELECT ReferenceValueID INTO v_new FROM ReferenceValue WHERE Domain='ClaimStatus' AND Code='Approved' AND IsActive=1;
  IF v_new IS NULL THEN SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='Missing active Approved status'; END IF;
+ CALL sp_internal_validate_transition('VendorClaim', 'APPROVE_CLAIM', v_old_id, v_new, v_actor);
  UPDATE VendorClaim SET ClaimStatusID=v_new WHERE ClaimID=p_claim_id;
  INSERT INTO AuditLog(UserID,RecordedAt,Action,EntityName,RecordKey,OldValues,NewValues,TransactionID)
  VALUES(v_actor,UTC_TIMESTAMP(6),'CLAIM_APPROVED','VendorClaim',JSON_OBJECT('ClaimID',p_claim_id),JSON_OBJECT('Status','Submitted'),JSON_OBJECT('Status','Approved'),fn_audit_transaction_id());
@@ -602,19 +753,20 @@ DROP PROCEDURE IF EXISTS sp_settle_claim$$
 CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_settle_claim(IN p_claim_id INT UNSIGNED, IN p_amount DECIMAL(12,2))
 SQL SECURITY DEFINER
 BEGIN
- DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_old VARCHAR(32) DEFAULT NULL; DECLARE v_new INT UNSIGNED;
+ DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_old_id INT UNSIGNED DEFAULT NULL; DECLARE v_old VARCHAR(32) DEFAULT NULL; DECLARE v_new INT UNSIGNED;
  DECLARE v_requested DECIMAL(12,2) DEFAULT NULL;
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  IF p_amount IS NULL OR p_amount<=0 THEN SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='Settlement must be positive'; END IF;
  START TRANSACTION;
- SELECT u.UserID INTO v_actor FROM AppUser u JOIN UserRole ur ON ur.UserID=u.UserID JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1) AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Manager' LIMIT 1;
- IF v_actor IS NULL THEN SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Manager login required'; END IF;
- SELECT s.Code, c.RequestedAmount INTO v_old, v_requested FROM VendorClaim c JOIN ReferenceValue s ON s.ReferenceValueID=c.ClaimStatusID WHERE c.ClaimID=p_claim_id FOR UPDATE;
+
+ CALL sp_internal_resolve_actor('Manager', v_actor);
+
+ SELECT c.ClaimStatusID, s.Code, c.RequestedAmount INTO v_old_id, v_old, v_requested FROM VendorClaim c JOIN ReferenceValue s ON s.ReferenceValueID=c.ClaimStatusID WHERE c.ClaimID=p_claim_id FOR UPDATE;
  IF v_old IS NULL OR v_old<>'Approved' THEN SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Only approved claims can settle'; END IF;
  IF p_amount > v_requested THEN SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='Settlement cannot exceed requested claim amount'; END IF;
  SELECT ReferenceValueID INTO v_new FROM ReferenceValue WHERE Domain='ClaimStatus' AND Code='Settled' AND IsActive=1;
  IF v_new IS NULL THEN SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='Missing active Settled status'; END IF;
+ CALL sp_internal_validate_transition('VendorClaim', 'SETTLE_CLAIM', v_old_id, v_new, v_actor);
  UPDATE VendorClaim SET ClaimStatusID=v_new,SettlementAmount=p_amount,SettledAt=UTC_TIMESTAMP(6) WHERE ClaimID=p_claim_id;
  INSERT INTO AuditLog(UserID,RecordedAt,Action,EntityName,RecordKey,OldValues,NewValues,TransactionID)
  VALUES(v_actor,UTC_TIMESTAMP(6),'CLAIM_SETTLED','VendorClaim',JSON_OBJECT('ClaimID',p_claim_id),JSON_OBJECT('Status','Approved'),JSON_OBJECT('Status','Settled','Amount',p_amount),fn_audit_transaction_id());
@@ -627,8 +779,6 @@ END$$
 -- ---------------------------------------------------------------------------
 -- FRD 5.2 exits: approval withdrawal, work-order cancellation, claim denial/cancellation.
 
--- Internal: withdraw an unstarted approval inside the CALLER's transaction (no COMMIT here).
--- Not granted to any role; only the public procedures below call it.
 DROP PROCEDURE IF EXISTS sp_internal_withdraw_approval$$
 CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_internal_withdraw_approval(
  IN p_actor INT UNSIGNED, IN p_return_id INT UNSIGNED, IN p_line SMALLINT UNSIGNED,
@@ -636,17 +786,20 @@ CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_internal_withdraw_approval(
 )
 SQL SECURITY DEFINER
 BEGIN
+ DECLARE v_status_id INT UNSIGNED DEFAULT NULL;
  DECLARE v_status VARCHAR(32) DEFAULT NULL;
  DECLARE v_outcome VARCHAR(32) DEFAULT NULL;
+ DECLARE v_order_state_id INT UNSIGNED DEFAULT NULL;
  DECLARE v_order_state VARCHAR(32) DEFAULT NULL;
  DECLARE v_decision INT UNSIGNED DEFAULT NULL;
  DECLARE v_cancelled INT UNSIGNED DEFAULT NULL;
  DECLARE v_open_order INT UNSIGNED DEFAULT NULL;
+ DECLARE v_open_order_status_id INT UNSIGNED DEFAULT NULL;
 
  IF p_reason IS NULL OR TRIM(p_reason) = '' THEN
   SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='A reason is required';
  END IF;
- SELECT s.Code, o.Code INTO v_status, v_outcome FROM ReturnItem i
+ SELECT i.ItemStatusID, s.Code, o.Code INTO v_status_id, v_status, v_outcome FROM ReturnItem i
  JOIN ReferenceValue s ON s.ReferenceValueID=i.ItemStatusID
  LEFT JOIN ReferenceValue o ON o.ReferenceValueID=i.ApprovedOutcomeID
  WHERE i.ReturnID=p_return_id AND i.LineNumber=p_line FOR UPDATE;
@@ -656,7 +809,7 @@ BEGIN
  END IF;
 
  IF p_order IS NOT NULL THEN
-  SELECT s.Code INTO v_order_state FROM WorkOrder w JOIN ReferenceValue s ON s.ReferenceValueID=w.WorkOrderStatusID
+  SELECT w.WorkOrderStatusID, s.Code INTO v_order_state_id, v_order_state FROM WorkOrder w JOIN ReferenceValue s ON s.ReferenceValueID=w.WorkOrderStatusID
   WHERE w.ReturnID=p_return_id AND w.LineNumber=p_line AND w.WorkOrderNumber=p_order FOR UPDATE;
   IF v_order_state IS NULL THEN SIGNAL SQLSTATE '45004' SET MYSQL_ERRNO=50004, MESSAGE_TEXT='Work order not found'; END IF;
   IF v_order_state <> 'Open' THEN SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Only an Open (unstarted) work order can be cancelled'; END IF;
@@ -668,10 +821,14 @@ BEGIN
   SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='Missing active AwaitingDecision/Cancelled status';
  END IF;
 
+ CALL sp_internal_validate_transition('ReturnItem', 'WITHDRAW_APPROVAL', v_status_id, v_decision, p_actor);
+
  -- An approved repair can have at most one Open order (sp_assign_repair enforces it).
- SELECT w.WorkOrderNumber INTO v_open_order FROM WorkOrder w JOIN ReferenceValue s ON s.ReferenceValueID=w.WorkOrderStatusID
+ SELECT w.WorkOrderNumber, w.WorkOrderStatusID INTO v_open_order, v_open_order_status_id
+ FROM WorkOrder w JOIN ReferenceValue s ON s.ReferenceValueID=w.WorkOrderStatusID
  WHERE w.ReturnID=p_return_id AND w.LineNumber=p_line AND s.Code='Open' LIMIT 1 FOR UPDATE;
  IF v_open_order IS NOT NULL THEN
+  CALL sp_internal_validate_transition('WorkOrder', 'CANCEL_WORK_ORDER', v_open_order_status_id, v_cancelled, p_actor);
   UPDATE WorkOrder SET WorkOrderStatusID=v_cancelled
   WHERE ReturnID=p_return_id AND LineNumber=p_line AND WorkOrderNumber=v_open_order;
   INSERT INTO AuditLog(UserID,RecordedAt,Action,EntityName,RecordKey,OldValues,NewValues,TransactionID)
@@ -692,8 +849,6 @@ BEGIN
   fn_audit_transaction_id());
 END$$
 
--- Manager withdraws an unstarted approval -> AwaitingDecision; cancels any Open order and
--- clears outcome, approver, approval time and pending value (FRD 5.2).
 DROP PROCEDURE IF EXISTS sp_withdraw_approval$$
 CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_withdraw_approval(
  IN p_return_id INT UNSIGNED, IN p_line SMALLINT UNSIGNED, IN p_reason VARCHAR(500)
@@ -703,9 +858,7 @@ BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL;
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  START TRANSACTION;
- SELECT u.UserID INTO v_actor FROM AppUser u JOIN UserRole ur ON ur.UserID=u.UserID JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1) AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Manager' LIMIT 1;
- IF v_actor IS NULL THEN SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Active Manager login required'; END IF;
+ CALL sp_internal_resolve_actor('Manager', v_actor);
  CALL sp_internal_withdraw_approval(v_actor, p_return_id, p_line, NULL, p_reason);
  COMMIT;
  IF @wr_cancelled_order IS NOT NULL THEN
@@ -714,8 +867,6 @@ BEGIN
  END IF;
 END$$
 
--- Manager cancels an Open (unstarted) work order: Open -> Cancelled, and the item's repair
--- approval is withdrawn -> AwaitingDecision (FRD 5.2: "cancel an unstarted order/approval").
 DROP PROCEDURE IF EXISTS sp_cancel_work_order$$
 CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_cancel_work_order(
  IN p_return_id INT UNSIGNED, IN p_line SMALLINT UNSIGNED, IN p_order INT UNSIGNED, IN p_reason VARCHAR(500)
@@ -726,29 +877,27 @@ BEGIN
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  IF p_order IS NULL THEN SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='Work order number is required'; END IF;
  START TRANSACTION;
- SELECT u.UserID INTO v_actor FROM AppUser u JOIN UserRole ur ON ur.UserID=u.UserID JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1) AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Manager' LIMIT 1;
- IF v_actor IS NULL THEN SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Active Manager login required'; END IF;
+ CALL sp_internal_resolve_actor('Manager', v_actor);
  CALL sp_internal_withdraw_approval(v_actor, p_return_id, p_line, p_order, p_reason);
  COMMIT;
 END$$
 
--- Claim exits: Submitted -> Denied; Submitted or Approved -> Cancelled. Both terminal.
 DROP PROCEDURE IF EXISTS sp_deny_claim$$
 CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_deny_claim(IN p_claim_id INT UNSIGNED, IN p_reason VARCHAR(500))
 SQL SECURITY DEFINER
 BEGIN
- DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_old VARCHAR(32) DEFAULT NULL; DECLARE v_new INT UNSIGNED DEFAULT NULL;
+ DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_old_id INT UNSIGNED DEFAULT NULL; DECLARE v_old VARCHAR(32) DEFAULT NULL; DECLARE v_new INT UNSIGNED DEFAULT NULL;
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  IF p_reason IS NULL OR TRIM(p_reason) = '' THEN SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='A reason is required'; END IF;
  START TRANSACTION;
- SELECT u.UserID INTO v_actor FROM AppUser u JOIN UserRole ur ON ur.UserID=u.UserID JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1) AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Manager' LIMIT 1;
- IF v_actor IS NULL THEN SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Manager login required'; END IF;
- SELECT s.Code INTO v_old FROM VendorClaim c JOIN ReferenceValue s ON s.ReferenceValueID=c.ClaimStatusID WHERE c.ClaimID=p_claim_id FOR UPDATE;
+
+ CALL sp_internal_resolve_actor('Manager', v_actor);
+
+ SELECT c.ClaimStatusID, s.Code INTO v_old_id, v_old FROM VendorClaim c JOIN ReferenceValue s ON s.ReferenceValueID=c.ClaimStatusID WHERE c.ClaimID=p_claim_id FOR UPDATE;
  IF v_old IS NULL OR v_old<>'Submitted' THEN SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Only submitted claims can be denied'; END IF;
  SELECT ReferenceValueID INTO v_new FROM ReferenceValue WHERE Domain='ClaimStatus' AND Code='Denied' AND IsActive=1;
  IF v_new IS NULL THEN SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='Missing active Denied status'; END IF;
+ CALL sp_internal_validate_transition('VendorClaim', 'DENY_CLAIM', v_old_id, v_new, v_actor);
  UPDATE VendorClaim SET ClaimStatusID=v_new WHERE ClaimID=p_claim_id;
  INSERT INTO AuditLog(UserID,RecordedAt,Action,EntityName,RecordKey,OldValues,NewValues,TransactionID)
  VALUES(v_actor,UTC_TIMESTAMP(6),'CLAIM_DENIED','VendorClaim',JSON_OBJECT('ClaimID',p_claim_id),
@@ -760,23 +909,27 @@ DROP PROCEDURE IF EXISTS sp_cancel_claim$$
 CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_cancel_claim(IN p_claim_id INT UNSIGNED, IN p_reason VARCHAR(500))
 SQL SECURITY DEFINER
 BEGIN
- DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_old VARCHAR(32) DEFAULT NULL; DECLARE v_new INT UNSIGNED DEFAULT NULL;
+ DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_old_id INT UNSIGNED DEFAULT NULL; DECLARE v_old VARCHAR(32) DEFAULT NULL; DECLARE v_new INT UNSIGNED DEFAULT NULL;
  DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
  IF p_reason IS NULL OR TRIM(p_reason) = '' THEN SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='A reason is required'; END IF;
  START TRANSACTION;
- SELECT u.UserID INTO v_actor FROM AppUser u JOIN UserRole ur ON ur.UserID=u.UserID JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1) AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Manager' LIMIT 1;
- IF v_actor IS NULL THEN SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Manager login required'; END IF;
- SELECT s.Code INTO v_old FROM VendorClaim c JOIN ReferenceValue s ON s.ReferenceValueID=c.ClaimStatusID WHERE c.ClaimID=p_claim_id FOR UPDATE;
+
+ CALL sp_internal_resolve_actor('Manager', v_actor);
+
+ SELECT c.ClaimStatusID, s.Code INTO v_old_id, v_old FROM VendorClaim c JOIN ReferenceValue s ON s.ReferenceValueID=c.ClaimStatusID WHERE c.ClaimID=p_claim_id FOR UPDATE;
  IF v_old IS NULL OR v_old NOT IN ('Submitted','Approved') THEN SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Only submitted or approved claims can be cancelled'; END IF;
  SELECT ReferenceValueID INTO v_new FROM ReferenceValue WHERE Domain='ClaimStatus' AND Code='Cancelled' AND IsActive=1;
  IF v_new IS NULL THEN SIGNAL SQLSTATE '45500' SET MYSQL_ERRNO=50500, MESSAGE_TEXT='Missing active Cancelled status'; END IF;
+ CALL sp_internal_validate_transition('VendorClaim', 'CANCEL_CLAIM', v_old_id, v_new, v_actor);
  UPDATE VendorClaim SET ClaimStatusID=v_new WHERE ClaimID=p_claim_id;
  INSERT INTO AuditLog(UserID,RecordedAt,Action,EntityName,RecordKey,OldValues,NewValues,TransactionID)
  VALUES(v_actor,UTC_TIMESTAMP(6),'CLAIM_CANCELLED','VendorClaim',JSON_OBJECT('ClaimID',p_claim_id),
   JSON_OBJECT('Status',v_old),JSON_OBJECT('Status','Cancelled','Reason',p_reason),fn_audit_transaction_id());
  COMMIT;
 END$$
+
+-- ---------------------------------------------------------------------------
+-- Monthly Sales Entry
 
 DROP PROCEDURE IF EXISTS sp_enter_monthly_sales$$
 CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_enter_monthly_sales(
@@ -801,15 +954,7 @@ BEGIN
 
  START TRANSACTION;
 
- SELECT u.UserID INTO v_actor FROM AppUser u
- JOIN UserRole ur ON ur.UserID=u.UserID
- JOIN Role r ON r.RoleID=ur.RoleID
- WHERE u.LoginIdentifier=SUBSTRING_INDEX(USER(),'@',1)
-   AND u.IsActive=1 AND r.IsActive=1 AND r.RoleCode='Manager'
- LIMIT 1;
- IF v_actor IS NULL THEN
-  SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO=50003, MESSAGE_TEXT='Manager login required';
- END IF;
+ CALL sp_internal_resolve_actor('Manager', v_actor);
 
  SELECT ProductID INTO v_product_id FROM Product
  WHERE SKU=p_sku AND IsActive=1 LIMIT 1;
