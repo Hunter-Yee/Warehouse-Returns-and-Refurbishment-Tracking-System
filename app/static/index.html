@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Warehouse Returns & Refurbishment System</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">WR</div>
+      <div>
+        <h1>Warehouse Returns &amp; Refurbishment</h1>
+        <p class="subtitle" id="build-info">ODS → App Service → Dynamic Metadata UI</p>
+      </div>
+    </div>
+
+    <div class="identity-bar">
+      <div class="identity-pill system-pill" title="Authenticated database service identity (Principle 3A)">
+        <span class="pill-label">System ID</span>
+        <strong id="system-identity">wr_app_service</strong>
+      </div>
+      <div class="identity-pill actor-pill">
+        <label for="acting-user-select" class="pill-label">Acting On Behalf Of</label>
+        <select id="acting-user-select" aria-label="Acting user"></select>
+        <span id="acting-role-badge" class="role-badge">—</span>
+      </div>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="dashboard">Operations Dashboard</button>
+    <button class="tab" data-tab="intake">Dynamic Return Intake</button>
+    <button class="tab" data-tab="audit">Audit Trail &amp; As-Of</button>
+    <button class="tab" data-tab="metadata">Metadata &amp; Entitlements</button>
+  </nav>
+
+  <div id="banner-stack" class="banner-stack" aria-live="polite"></div>
+
+  <main class="container">
+    <!-- TAB 1: OPERATIONS DASHBOARD & DRILL-DOWN GRID -->
+    <section id="tab-dashboard" class="tab-panel active">
+      <div class="section-header">
+        <div>
+          <h2>Daily Operational Metrics</h2>
+          <p class="muted">Click any KPI card to drill down into the paged operational grid below.</p>
+        </div>
+        <button id="btn-refresh-dashboard" class="btn btn-secondary">Refresh Metrics</button>
+      </div>
+
+      <div id="kpi-grid" class="kpi-grid"></div>
+
+      <div class="card grid-card">
+        <div class="grid-toolbar">
+          <div class="toolbar-title">
+            <h3>Open Items Drill-Down Grid</h3>
+            <span id="grid-stats" class="badge-muted">Loading...</span>
+          </div>
+          <div class="filters">
+            <select id="filter-status" aria-label="Filter by status">
+              <option value="">All Open Statuses</option>
+            </select>
+            <select id="filter-location" aria-label="Filter by location">
+              <option value="">All Locations</option>
+            </select>
+            <input id="filter-search" type="search" placeholder="Search Ref, SKU, or Serial...">
+            <label class="checkbox-inline">
+              <input id="filter-overdue" type="checkbox"> Overdue (&gt;7d)
+            </label>
+            <select id="filter-pagesize" aria-label="Page size">
+              <option value="25" selected>25 / page</option>
+              <option value="50">50 / page</option>
+              <option value="10">10 / page</option>
+            </select>
+            <button id="btn-apply-filters" class="btn btn-primary">Filter</button>
+            <button id="btn-clear-filters" class="btn btn-ghost">Reset</button>
+          </div>
+        </div>
+
+        <div id="open-grid-scroll" class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Unit</th>
+                <th>External Ref</th>
+                <th>SKU</th>
+                <th>Product</th>
+                <th>Serial</th>
+                <th>Status</th>
+                <th>Location</th>
+                <th>Received (UTC)</th>
+                <th>Days Open</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="open-grid-body"></tbody>
+          </table>
+          <div id="scroll-sentinel" class="scroll-sentinel">
+            <span id="scroll-status" class="muted">Scroll to load next page...</span>
+            <button id="btn-load-more" class="btn btn-secondary btn-sm hidden">Load Next Page</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: DYNAMIC RETURN INTAKE -->
+    <section id="tab-intake" class="tab-panel">
+      <div class="card">
+        <div class="section-header">
+          <div>
+            <h2>Dynamic Return Intake</h2>
+            <p class="muted">Form fields, indicator dropdowns, and validation rules are generated dynamically from <code>WorkflowActionField</code> and <code>ReferenceValue</code>.</p>
+          </div>
+          <span class="badge-info" id="intake-meta-badge">Loading metadata...</span>
+        </div>
+        <form id="dynamic-intake-form" class="dynamic-form" novalidate>
+          <div id="intake-header-fields" class="form-grid"></div>
+          <div class="line-items-header">
+            <h3>Return Line Items</h3>
+            <button type="button" id="btn-add-intake-line" class="btn btn-secondary btn-sm">+ Add Unit Line</button>
+          </div>
+          <div id="intake-lines-container" class="lines-stack"></div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary">Submit Return Intake</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- TAB 3: AUDIT TRAIL & AS-OF RECONSTRUCTION -->
+    <section id="tab-audit" class="tab-panel">
+      <div class="card">
+        <div class="section-header">
+          <div>
+            <h2>Audit Trail Query Screen</h2>
+            <p class="muted">Denormalized per-attribute timeline over temporal <code>*History</code> tables (<code>vw_item_audit_trail</code>) plus point-in-time As-Of reconstruction.</p>
+          </div>
+          <span id="audit-redaction-badge" class="badge-muted">Search a return to inspect</span>
+        </div>
+
+        <form id="audit-search-form" class="filters audit-filters">
+          <input id="audit-ref-input" type="text" placeholder="External Reference (e.g., RET-2026-1001)" required>
+          <input id="audit-line-input" type="number" min="1" placeholder="Line # (optional)">
+          <select id="audit-entity-filter">
+            <option value="">All Entities (client filter)</option>
+            <option value="ReturnItem">ReturnItem</option>
+            <option value="WorkOrder">WorkOrder</option>
+            <option value="Inspection">Inspection</option>
+            <option value="InventoryMovement">InventoryMovement</option>
+            <option value="VendorClaim">VendorClaim</option>
+          </select>
+          <button type="submit" class="btn btn-primary">Query Audit Trail</button>
+        </form>
+
+        <div class="subtabs">
+          <button class="subtab active" data-subtab="timeline">Attribute Timeline Grid</button>
+          <button class="subtab" data-subtab="asof">Point-in-Time ("As-Of") Snapshot</button>
+          <button class="subtab" data-subtab="master">Master Data Change History</button>
+        </div>
+
+        <div id="subtab-timeline" class="subtab-panel active">
+          <div id="audit-pager-bar" class="pager-bar hidden">
+            <span id="audit-pager-info" class="muted"></span>
+            <div class="pager-buttons">
+              <button id="audit-prev-btn" class="btn btn-secondary btn-sm">Previous</button>
+              <button id="audit-next-btn" class="btn btn-secondary btn-sm">Next</button>
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Event Time (UTC)</th>
+                  <th>Line</th>
+                  <th>Entity</th>
+                  <th>Event</th>
+                  <th>Attribute</th>
+                  <th>Old → New</th>
+                  <th>Human Actor</th>
+                  <th>System / Channel</th>
+                  <th>Business Action</th>
+                </tr>
+              </thead>
+              <tbody id="audit-grid-body">
+                <tr><td colspan="9" class="empty-cell">Enter a return reference (e.g., <code>RET-2026-1001</code>) and click Query Audit Trail.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="subtab-asof" class="subtab-panel">
+          <div class="filters asof-bar">
+            <label for="asof-timestamp">Snapshot As-Of (UTC):</label>
+            <input id="asof-timestamp" type="text" placeholder="YYYY-MM-DD HH:MM:SS (blank = now)">
+            <select id="asof-preset-events">
+              <option value="">Jump to recorded event timestamp...</option>
+            </select>
+            <button id="btn-load-asof" type="button" class="btn btn-primary">Reconstruct State</button>
+          </div>
+          <div id="asof-results" class="asof-results">
+            <p class="muted">Query a return reference above, then reconstruct its exact record versions at any timestamp.</p>
+          </div>
+        </div>
+
+        <div id="subtab-master" class="subtab-panel">
+          <div class="filters">
+            <select id="master-entity-filter">
+              <option value="">All Master &amp; Metadata Tables</option>
+              <option value="AppUser">AppUser</option>
+              <option value="Role">Role</option>
+              <option value="UserRole">UserRole</option>
+              <option value="ReferenceValue">ReferenceValue</option>
+              <option value="Location">Location</option>
+              <option value="Product">Product</option>
+              <option value="Vendor">Vendor</option>
+              <option value="SalesSummary">SalesSummary</option>
+              <option value="WorkflowTransition">WorkflowTransition</option>
+              <option value="WorkflowActionField">WorkflowActionField</option>
+              <option value="RoleEntitlement">RoleEntitlement</option>
+            </select>
+            <button id="btn-load-master" type="button" class="btn btn-primary">Load Master History</button>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Event Time (UTC)</th>
+                  <th>Table</th>
+                  <th>Key</th>
+                  <th>Event</th>
+                  <th>Attribute</th>
+                  <th>Old → New</th>
+                  <th>Human Actor</th>
+                  <th>System / Channel</th>
+                </tr>
+              </thead>
+              <tbody id="master-audit-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: METADATA & ENTITLEMENTS -->
+    <section id="tab-metadata" class="tab-panel">
+      <div class="two-col">
+        <div class="card">
+          <h3>Indicator / Value Catalog (Principle 11)</h3>
+          <p class="muted">Add a <code>ReturnReason</code> as Administrator, then switch to Receiving and refresh Intake—no code deploy needed.</p>
+          <form id="admin-add-reason-form" class="inline-form">
+            <input id="new-reason-code" type="text" placeholder="Code (e.g., Recall)" maxlength="32" required>
+            <input id="new-reason-desc" type="text" placeholder="Description" maxlength="150" required>
+            <input id="new-reason-order" type="number" min="1" value="6" style="width:80px">
+            <button type="submit" class="btn btn-primary btn-sm">Add Reason</button>
+          </form>
+          <div class="table-scroll compact-scroll">
+            <table class="data-table">
+              <thead><tr><th>Domain</th><th>Order</th><th>Code</th><th>Description</th></tr></thead>
+              <tbody id="indicator-catalog-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Role Entitlements as Data (Principle 3A)</h3>
+          <div class="filters">
+            <select id="entitlement-role-filter">
+              <option value="">All Roles</option>
+              <option value="Receiving">Receiving</option>
+              <option value="Inspector">Inspector</option>
+              <option value="Technician">Technician</option>
+              <option value="Manager">Manager</option>
+              <option value="Administrator">Administrator</option>
+            </select>
+          </div>
+          <div class="table-scroll compact-scroll">
+            <table class="data-table">
+              <thead><tr><th>Role</th><th>Type</th><th>Asset</th><th>Privileges</th><th>Scope</th></tr></thead>
+              <tbody id="entitlement-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Workflow Transition Rules (Principle 4)</h3>
+        <p class="muted">Disabling a transition here (as Administrator) immediately removes the action button from UI screens AND blocks the stored procedure + trigger.</p>
+        <div class="table-scroll compact-scroll">
+          <table class="data-table">
+            <thead>
+              <tr><th>Entity</th><th>Action Code</th><th>Label</th><th>From → To</th><th>Role</th><th>Procedure</th><th>Active</th></tr>
+            </thead>
+            <tbody id="workflow-rules-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ITEM DETAIL & DYNAMIC METADATA ACTION DRAWER -->
+  <div id="item-drawer" class="drawer hidden" role="dialog" aria-modal="true">
+    <div class="drawer-backdrop" id="drawer-backdrop"></div>
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <div>
+          <h2 id="drawer-title">Unit Detail</h2>
+          <p id="drawer-subtitle" class="muted"></p>
+        </div>
+        <button id="drawer-close" class="btn btn-ghost">✕ Close</button>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

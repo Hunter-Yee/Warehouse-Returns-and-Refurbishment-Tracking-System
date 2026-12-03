@@ -86,10 +86,14 @@ GRANT SELECT, INSERT, UPDATE ON ReferenceValue TO 'wr_role_admin';
 GRANT SELECT, INSERT, UPDATE ON WorkflowTransition TO 'wr_role_admin';
 GRANT SELECT, INSERT, UPDATE ON WorkflowActionField TO 'wr_role_admin';
 GRANT SELECT, INSERT, UPDATE ON RoleEntitlement TO 'wr_role_admin';
+GRANT EXECUTE ON PROCEDURE sp_admin_add_return_reason TO 'wr_role_admin';
+GRANT EXECUTE ON PROCEDURE sp_admin_set_transition_active TO 'wr_role_admin';
 
 -- 8. Audit review (TDD: Manager = business/financial view, Administrator = redacted view).
 -- History tables are never granted directly; only the triggers write them.
 GRANT EXECUTE ON PROCEDURE sp_get_item_audit_trail TO 'wr_role_manager', 'wr_role_admin';
+GRANT EXECUTE ON PROCEDURE sp_get_item_as_of_snapshot TO 'wr_role_manager', 'wr_role_admin';
+GRANT EXECUTE ON PROCEDURE sp_get_master_audit_trail TO 'wr_role_manager', 'wr_role_admin';
 GRANT SELECT ON vw_item_audit_trail TO 'wr_role_manager';
 GRANT SELECT ON vw_master_data_change_history TO 'wr_role_manager', 'wr_role_admin';
 
@@ -132,6 +136,10 @@ GRANT EXECUTE ON PROCEDURE sp_get_workflow_metadata TO 'wr_role_app_service';
 GRANT EXECUTE ON PROCEDURE sp_get_operational_dashboard TO 'wr_role_app_service';
 GRANT EXECUTE ON PROCEDURE sp_get_open_items_page TO 'wr_role_app_service';
 GRANT EXECUTE ON PROCEDURE sp_get_item_audit_trail TO 'wr_role_app_service';
+GRANT EXECUTE ON PROCEDURE sp_get_item_as_of_snapshot TO 'wr_role_app_service';
+GRANT EXECUTE ON PROCEDURE sp_get_master_audit_trail TO 'wr_role_app_service';
+GRANT EXECUTE ON PROCEDURE sp_admin_add_return_reason TO 'wr_role_app_service';
+GRANT EXECUTE ON PROCEDURE sp_admin_set_transition_active TO 'wr_role_app_service';
 GRANT EXECUTE ON PROCEDURE sp_register_return TO 'wr_role_app_service';
 GRANT EXECUTE ON PROCEDURE sp_register_single_return TO 'wr_role_app_service';
 GRANT EXECUTE ON PROCEDURE sp_record_initial_inspection TO 'wr_role_app_service';

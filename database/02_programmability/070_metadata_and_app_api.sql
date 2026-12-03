@@ -217,9 +217,205 @@ BEGIN
  LIMIT v_offset, p_page_size;
 END$$
 
+-- ---------------------------------------------------------------------------
+-- 5. Point-in-time ("As-Of") snapshot reconstruction across core history tables
+--    (Audit Slides 9, 16, 17). Restricted to Manager & Administrator; redacts
+--    financial fields for non-Managers.
+DROP PROCEDURE IF EXISTS sp_get_item_as_of_snapshot$$
+CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_get_item_as_of_snapshot(
+ IN p_external_ref VARCHAR(100),
+ IN p_line_number SMALLINT UNSIGNED,
+ IN p_as_of DATETIME(6)
+)
+SQL SECURITY DEFINER
+READS SQL DATA
+BEGIN
+ DECLARE v_actor INT UNSIGNED DEFAULT NULL;
+ DECLARE v_is_manager TINYINT(1) DEFAULT 0;
+ DECLARE v_has_audit_role TINYINT(1) DEFAULT 0;
+ DECLARE v_return_id INT UNSIGNED DEFAULT NULL;
+ DECLARE v_as_of DATETIME(6);
+
+ SELECT u.UserID,
+        MAX(r.RoleCode = 'Manager'),
+        MAX(r.RoleCode IN ('Manager', 'Administrator'))
+ INTO v_actor, v_is_manager, v_has_audit_role
+ FROM AppUser u
+ JOIN UserRole ur ON ur.UserID = u.UserID
+ JOIN Role r ON r.RoleID = ur.RoleID AND r.IsActive = 1
+ WHERE u.LoginIdentifier = fn_audit_login() AND u.IsActive = 1
+ GROUP BY u.UserID;
+
+ IF v_actor IS NULL OR v_has_audit_role = 0 THEN
+  SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO = 50003, MESSAGE_TEXT = 'Manager or Administrator login required for audit snapshots';
+ END IF;
+
+ SELECT ReturnID INTO v_return_id FROM ReturnHeader WHERE ExternalReference = TRIM(p_external_ref);
+ IF v_return_id IS NULL THEN
+  SIGNAL SQLSTATE '45004' SET MYSQL_ERRNO = 50004, MESSAGE_TEXT = 'Return reference not found';
+ END IF;
+
+ SET v_as_of = COALESCE(p_as_of, UTC_TIMESTAMP(6));
+
+ -- Result set 1: ReturnItem state as of v_as_of
+ SELECT h.ReturnID, h.LineNumber, rh.ExternalReference, p.SKU, p.Description AS ProductDescription,
+        h.SerialNumber, rr.Code AS ReturnReason, st.Code AS ItemStatus, loc.LocationCode,
+        oc.Code AS ApprovedOutcome, ap.DisplayName AS ApprovedBy, h.ApprovedAt, h.CompletionAt,
+        IF(v_is_manager = 1, h.RestockEstimatedValue, NULL) AS RestockEstimatedValue,
+        IF(v_is_manager = 1, h.LiquidationProceeds, NULL) AS LiquidationProceeds,
+        IF(v_is_manager = 1, h.DisposalCost, NULL) AS DisposalCost,
+        h.ValidFrom, h.ValidTo, h.Operation, h.ChangedByLogin, h.ActingSystemLogin, h.ChangeSource,
+        v_is_manager AS IncludesFinancial, v_as_of AS AsOfTimestamp
+ FROM ReturnItemHistory h
+ JOIN ReturnHeader rh ON rh.ReturnID = h.ReturnID
+ JOIN Product p ON p.ProductID = h.ProductID
+ JOIN ReferenceValue rr ON rr.ReferenceValueID = h.ReturnReasonID
+ JOIN ReferenceValue st ON st.ReferenceValueID = h.ItemStatusID
+ JOIN Location loc ON loc.LocationID = h.CurrentLocationID
+ LEFT JOIN ReferenceValue oc ON oc.ReferenceValueID = h.ApprovedOutcomeID
+ LEFT JOIN AppUser ap ON ap.UserID = h.ApprovedByUserID
+ WHERE h.ReturnID = v_return_id
+   AND (p_line_number IS NULL OR h.LineNumber = p_line_number)
+   AND h.ValidFrom <= v_as_of
+   AND (h.ValidTo > v_as_of OR (h.Operation = 'D' AND h.ValidTo = v_as_of))
+ ORDER BY h.LineNumber;
+
+ -- Result set 2: WorkOrder states as of v_as_of
+ SELECT w.ReturnID, w.LineNumber, w.WorkOrderNumber, tech.DisplayName AS AssignedTechnician,
+        ws.Code AS WorkOrderStatus, w.CreatedAt, w.StartedAt, w.CompletedAt, w.WorkDetails,
+        IF(v_is_manager = 1, w.TotalLaborCost, NULL) AS TotalLaborCost,
+        IF(v_is_manager = 1, w.TotalPartsCost, NULL) AS TotalPartsCost,
+        w.ValidFrom, w.ValidTo, w.ChangedByLogin
+ FROM WorkOrderHistory w
+ JOIN AppUser tech ON tech.UserID = w.AssignedTechnicianUserID
+ JOIN ReferenceValue ws ON ws.ReferenceValueID = w.WorkOrderStatusID
+ WHERE w.ReturnID = v_return_id
+   AND (p_line_number IS NULL OR w.LineNumber = p_line_number)
+   AND w.ValidFrom <= v_as_of AND w.ValidTo > v_as_of
+ ORDER BY w.LineNumber, w.WorkOrderNumber;
+
+ -- Result set 3: VendorClaim states as of v_as_of
+ SELECT c.ClaimID, c.ReturnID, c.LineNumber, v.VendorName, cs.Code AS ClaimStatus,
+        IF(v_is_manager = 1, c.RequestedAmount, NULL) AS RequestedAmount,
+        IF(v_is_manager = 1, c.SettlementAmount, NULL) AS SettlementAmount,
+        c.SubmittedAt, c.SettledAt, c.ClaimReference, c.ValidFrom, c.ValidTo, c.ChangedByLogin
+ FROM VendorClaimHistory c
+ JOIN Vendor v ON v.VendorID = c.VendorID
+ JOIN ReferenceValue cs ON cs.ReferenceValueID = c.ClaimStatusID
+ WHERE c.ReturnID = v_return_id
+   AND (p_line_number IS NULL OR c.LineNumber = p_line_number)
+   AND c.ValidFrom <= v_as_of AND c.ValidTo > v_as_of
+ ORDER BY c.LineNumber;
+END$$
+
+-- ---------------------------------------------------------------------------
+-- 6. Paged Master/Metadata audit trail for Manager & Administrator.
+DROP PROCEDURE IF EXISTS sp_get_master_audit_trail$$
+CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_get_master_audit_trail(
+ IN p_entity VARCHAR(32),
+ IN p_page INT UNSIGNED,
+ IN p_page_size INT UNSIGNED
+)
+SQL SECURITY DEFINER
+READS SQL DATA
+BEGIN
+ DECLARE v_actor INT UNSIGNED DEFAULT NULL;
+ DECLARE v_has_audit_role TINYINT(1) DEFAULT 0;
+ DECLARE v_entity VARCHAR(32);
+ DECLARE v_total INT UNSIGNED DEFAULT 0;
+ DECLARE v_offset INT UNSIGNED DEFAULT 0;
+
+ SELECT u.UserID, MAX(r.RoleCode IN ('Manager', 'Administrator'))
+ INTO v_actor, v_has_audit_role
+ FROM AppUser u
+ JOIN UserRole ur ON ur.UserID = u.UserID
+ JOIN Role r ON r.RoleID = ur.RoleID AND r.IsActive = 1
+ WHERE u.LoginIdentifier = fn_audit_login() AND u.IsActive = 1
+ GROUP BY u.UserID;
+
+ IF v_actor IS NULL OR v_has_audit_role = 0 THEN
+  SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO = 50003, MESSAGE_TEXT = 'Manager or Administrator login required';
+ END IF;
+ IF p_page IS NULL OR p_page < 1 THEN
+  SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO = 50001, MESSAGE_TEXT = 'Page must be 1 or greater';
+ END IF;
+ IF p_page_size IS NULL OR p_page_size < 1 OR p_page_size > 200 THEN
+  SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO = 50001, MESSAGE_TEXT = 'Page size must be between 1 and 200';
+ END IF;
+
+ SET v_entity = NULLIF(TRIM(p_entity), '');
+
+ SELECT COUNT(*) INTO v_total
+ FROM vw_master_data_change_history m
+ WHERE v_entity IS NULL OR m.Entity = v_entity;
+
+ SET v_offset = (p_page - 1) * p_page_size;
+
+ SELECT v_total AS TotalRows, p_page AS Page, p_page_size AS PageSize,
+        GREATEST(CEIL(v_total / p_page_size), 1) AS TotalPages;
+
+ SELECT m.EventAt, m.Entity, m.EntityKey, m.EventType, m.AttributeName,
+        m.OldValue, m.NewValue, m.ChangedBy, m.ChangedByLogin,
+        m.ActingSystemLogin, m.ChangeSource, m.TransactionID
+ FROM vw_master_data_change_history m
+ WHERE v_entity IS NULL OR m.Entity = v_entity
+ ORDER BY m.EventAt DESC, m.HistoryID DESC, m.AttributeSeq
+ LIMIT v_offset, p_page_size;
+END$$
+
+-- ---------------------------------------------------------------------------
+-- 7. Controlled Administrator metadata procedures (for two-identity App Service UI)
+DROP PROCEDURE IF EXISTS sp_admin_add_return_reason$$
+CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_admin_add_return_reason(
+ IN p_code VARCHAR(32),
+ IN p_description VARCHAR(150),
+ IN p_display_order SMALLINT UNSIGNED
+)
+SQL SECURITY DEFINER
+BEGIN
+ DECLARE v_actor INT UNSIGNED DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+
+ SET p_code = TRIM(p_code);
+ SET p_description = TRIM(p_description);
+ IF p_code IS NULL OR p_code = '' OR p_description IS NULL OR p_description = '' THEN
+  SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO = 50001, MESSAGE_TEXT = 'Reason code and description are required';
+ END IF;
+
+ START TRANSACTION;
+ CALL sp_internal_resolve_actor('Administrator', v_actor);
+ INSERT INTO ReferenceValue (Domain, Code, Description, DisplayOrder, IsActive)
+ VALUES ('ReturnReason', p_code, p_description, COALESCE(p_display_order, 99), 1);
+ COMMIT;
+ SELECT LAST_INSERT_ID() AS ReferenceValueID;
+END$$
+
+DROP PROCEDURE IF EXISTS sp_admin_set_transition_active$$
+CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_admin_set_transition_active(
+ IN p_transition_id INT UNSIGNED,
+ IN p_is_active TINYINT(1)
+)
+SQL SECURITY DEFINER
+BEGIN
+ DECLARE v_actor INT UNSIGNED DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+
+ IF p_is_active NOT IN (0, 1) THEN
+  SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO = 50001, MESSAGE_TEXT = 'IsActive must be 0 or 1';
+ END IF;
+
+ START TRANSACTION;
+ CALL sp_internal_resolve_actor('Administrator', v_actor);
+ IF NOT EXISTS (SELECT 1 FROM WorkflowTransition WHERE TransitionID = p_transition_id) THEN
+  SIGNAL SQLSTATE '45004' SET MYSQL_ERRNO = 50004, MESSAGE_TEXT = 'Workflow transition not found';
+ END IF;
+ UPDATE WorkflowTransition SET IsActive = p_is_active WHERE TransitionID = p_transition_id;
+ COMMIT;
+END$$
+
 DELIMITER ;
 
 SELECT ROUTINE_NAME FROM information_schema.ROUTINES
 WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_TYPE = 'PROCEDURE'
-  AND ROUTINE_NAME IN ('sp_get_indicator_metadata','sp_get_workflow_metadata','sp_get_operational_dashboard','sp_get_open_items_page')
+  AND ROUTINE_NAME IN ('sp_get_indicator_metadata','sp_get_workflow_metadata','sp_get_operational_dashboard','sp_get_open_items_page','sp_get_item_as_of_snapshot','sp_get_master_audit_trail','sp_admin_add_return_reason','sp_admin_set_transition_active')
 ORDER BY ROUTINE_NAME;

@@ -35,7 +35,8 @@ SELECT ROUTINE_NAME, ROUTINE_TYPE FROM information_schema.ROUTINES
  WHERE ROUTINE_SCHEMA=DATABASE() AND ROUTINE_NAME IN
  ('sp_withdraw_approval','sp_cancel_work_order','sp_deny_claim','sp_cancel_claim','sp_get_item_audit_trail',
   'sp_set_app_context','sp_clear_app_context','sp_internal_resolve_actor','sp_internal_validate_transition',
-  'sp_get_indicator_metadata','sp_get_workflow_metadata','sp_get_operational_dashboard','sp_get_open_items_page')
+  'sp_get_indicator_metadata','sp_get_workflow_metadata','sp_get_operational_dashboard','sp_get_open_items_page',
+  'sp_get_item_as_of_snapshot','sp_get_master_audit_trail')
  ORDER BY ROUTINE_NAME;
 
 -- Every routine, trigger and view must be owned by the locked wr_owner account (expected: 0 rows)

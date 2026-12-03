@@ -180,9 +180,18 @@ VALUES
  ('ReturnItem', 'POSTREPAIR_INSPECT_CONCLUSIVE', 'result', 'Inspection Result', 'indicator', 'InspectionResult', NULL, NULL, 1, NULL, NULL, 3, 'Pass or Fail'),
  ('ReturnItem', 'POSTREPAIR_INSPECT_CONCLUSIVE', 'notes', 'Inspection Notes', 'textarea', NULL, NULL, NULL, 0, NULL, 1000, 4, 'Post-repair test notes'),
 
+ ('ReturnItem', 'POSTREPAIR_INSPECT_INCONCLUSIVE', 'order_number', 'Work Order #', 'integer', NULL, NULL, NULL, 1, 1.00, NULL, 1, 'Latest completed work order number'),
+ ('ReturnItem', 'POSTREPAIR_INSPECT_INCONCLUSIVE', 'grade', 'Condition Grade', 'indicator', 'ConditionGrade', NULL, NULL, 1, NULL, NULL, 2, 'Preliminary condition grade'),
+ ('ReturnItem', 'POSTREPAIR_INSPECT_INCONCLUSIVE', 'result', 'Inspection Result', 'indicator', 'InspectionResult', NULL, 'Inconclusive', 1, NULL, NULL, 3, 'Inconclusive keeps item in AwaitingFinalInspection'),
+ ('ReturnItem', 'POSTREPAIR_INSPECT_INCONCLUSIVE', 'notes', 'Inspection Notes', 'textarea', NULL, NULL, NULL, 0, NULL, 1000, 4, 'Reason further testing is needed'),
+
  ('ReturnItem', 'FINAL_INSPECT_REPAIRED', 'grade', 'Condition Grade', 'indicator', 'ConditionGrade', NULL, NULL, 1, NULL, NULL, 1, 'Final condition grade'),
  ('ReturnItem', 'FINAL_INSPECT_REPAIRED', 'result', 'Inspection Result', 'indicator', 'InspectionResult', NULL, NULL, 1, NULL, NULL, 2, 'Pass or Fail'),
  ('ReturnItem', 'FINAL_INSPECT_REPAIRED', 'notes', 'Inspection Notes', 'textarea', NULL, NULL, NULL, 0, NULL, 1000, 3, 'Final check notes'),
+
+ ('ReturnItem', 'FINAL_INSPECT_INCONCLUSIVE', 'grade', 'Condition Grade', 'indicator', 'ConditionGrade', NULL, NULL, 1, NULL, NULL, 1, 'Preliminary condition grade'),
+ ('ReturnItem', 'FINAL_INSPECT_INCONCLUSIVE', 'result', 'Inspection Result', 'indicator', 'InspectionResult', NULL, 'Inconclusive', 1, NULL, NULL, 2, 'Inconclusive keeps item in AwaitingFinalInspection'),
+ ('ReturnItem', 'FINAL_INSPECT_INCONCLUSIVE', 'notes', 'Inspection Notes', 'textarea', NULL, NULL, NULL, 0, NULL, 1000, 3, 'Reason further testing is needed'),
 
  ('ReturnItem', 'FINAL_INSPECT_RECHECK', 'grade', 'Condition Grade', 'indicator', 'ConditionGrade', NULL, NULL, 1, NULL, NULL, 1, 'Updated condition grade'),
  ('ReturnItem', 'FINAL_INSPECT_RECHECK', 'result', 'Inspection Result', 'indicator', 'InspectionResult', NULL, NULL, 1, NULL, NULL, 2, 'Pass, Fail, or Inconclusive'),
@@ -299,6 +308,8 @@ FROM (
  UNION ALL SELECT 'Manager', 'PROCEDURE', 'sp_cancel_claim', 'EXECUTE', NULL
  UNION ALL SELECT 'Manager', 'PROCEDURE', 'sp_settle_claim', 'EXECUTE', NULL
  UNION ALL SELECT 'Manager', 'PROCEDURE', 'sp_get_item_audit_trail', 'EXECUTE', 'Unredacted'
+ UNION ALL SELECT 'Manager', 'PROCEDURE', 'sp_get_item_as_of_snapshot', 'EXECUTE', 'Unredacted'
+ UNION ALL SELECT 'Manager', 'PROCEDURE', 'sp_get_master_audit_trail', 'EXECUTE', NULL
  UNION ALL SELECT 'Manager', 'PROCEDURE', 'sp_get_indicator_metadata', 'EXECUTE', NULL
  UNION ALL SELECT 'Manager', 'PROCEDURE', 'sp_get_workflow_metadata', 'EXECUTE', NULL
  UNION ALL SELECT 'Manager', 'PROCEDURE', 'sp_get_operational_dashboard', 'EXECUTE', 'Includes financial KPIs'
@@ -314,10 +325,14 @@ FROM (
  UNION ALL SELECT 'Administrator', 'TABLE', 'RoleEntitlement', 'SELECT,INSERT,UPDATE', NULL
  UNION ALL SELECT 'Administrator', 'VIEW', 'vw_master_data_change_history', 'SELECT', NULL
  UNION ALL SELECT 'Administrator', 'PROCEDURE', 'sp_get_item_audit_trail', 'EXECUTE', 'Redacted (no financial rows)'
+ UNION ALL SELECT 'Administrator', 'PROCEDURE', 'sp_get_item_as_of_snapshot', 'EXECUTE', 'Redacted (no financial fields)'
+ UNION ALL SELECT 'Administrator', 'PROCEDURE', 'sp_get_master_audit_trail', 'EXECUTE', NULL
  UNION ALL SELECT 'Administrator', 'PROCEDURE', 'sp_get_indicator_metadata', 'EXECUTE', NULL
  UNION ALL SELECT 'Administrator', 'PROCEDURE', 'sp_get_workflow_metadata', 'EXECUTE', NULL
  UNION ALL SELECT 'Administrator', 'PROCEDURE', 'sp_get_operational_dashboard', 'EXECUTE', 'Non-financial'
  UNION ALL SELECT 'Administrator', 'PROCEDURE', 'sp_get_open_items_page', 'EXECUTE', NULL
+ UNION ALL SELECT 'Administrator', 'PROCEDURE', 'sp_admin_add_return_reason', 'EXECUTE', NULL
+ UNION ALL SELECT 'Administrator', 'PROCEDURE', 'sp_admin_set_transition_active', 'EXECUTE', NULL
 ) e
 JOIN Role r ON r.RoleCode = e.RoleCode;
 

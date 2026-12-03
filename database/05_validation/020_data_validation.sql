@@ -11,7 +11,7 @@ UNION ALL SELECT 'SalesSummary',COUNT(*) FROM SalesSummary
 UNION ALL SELECT 'WorkflowTransition',COUNT(*) FROM WorkflowTransition
 UNION ALL SELECT 'WorkflowActionField',COUNT(*) FROM WorkflowActionField
 UNION ALL SELECT 'RoleEntitlement',COUNT(*) FROM RoleEntitlement;
--- Expected initial counts: 6,5,50,3,5,7,5,7,5,39,43,98, respectively.
+-- Expected initial counts: 6,5,50,3,5,7,5,7,5,39,50,104, respectively.
 SELECT ri.ReturnID,ri.LineNumber,p.SKU,st.Code AS ItemStatus,loc.LocationCode
 FROM ReturnItem ri
 JOIN Product p ON p.ProductID=ri.ProductID
