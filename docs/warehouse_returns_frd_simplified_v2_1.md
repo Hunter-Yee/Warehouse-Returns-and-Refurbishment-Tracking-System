@@ -4,7 +4,7 @@ Functional Requirements Document
 
 Rajdeep Villuri and Hunter Yee
 Database Systems Implementations
-October 24 2026  |  Version 2.1  |  Simplified midterm scope
+December 2026  |  Version 3.0  |  Final project scope (adds sections 3.1, 4.2, 7.1, 8.1 and AC-12 to AC-20 to the midterm version 2.1)
 
 ## 1 Purpose and scope
 
@@ -12,7 +12,12 @@ Our project tracks each returned product unit from warehouse intake through insp
 
 This version defines a 15-table database covering products and vendors, returned units, inspections, repair orders, movements, claims, monthly sales totals, users and roles, and audit history. One shared ReferenceValue table supports reasons, grades, statuses, and other controlled lists. Administrators maintain reference labels and active flags while preserving history and established workflow rules.
 
-The midterm focuses on the ERD, MySQL schema, sample records, basic data operations, SQL reports, authorization, auditing, and transaction rollback. Later course milestones may add services and a basic interface. Customer refunds, payment processing, shipping integration, a production website, repair-parts inventory, partial claim payments, reopening, and advanced corrections are outside scope.
+The midterm focused on the ERD, MySQL schema, sample records, basic data operations, SQL reports, authorization, auditing, and transaction rollback. The final project builds on that database (the operational data store, ODS) in two parts:
+
+1. **Operational application:** ODS → application service → GUI. It has a daily operational dashboard, drill-down grids that load one page at a time, screens and validations generated from workflow and INDICATOR/VALUE metadata, and an audit trail query screen.
+2. **Data warehouse and reporting:** a columnar warehouse loaded from the ODS several times a day, which feeds a reporting database that Power BI would read. Queries simulate the Power BI pull, for example quarterly revenue and profit by region.
+
+The ODS grows to 18 tables: three metadata tables are added, and `Return` gains a region. Customer refunds, payment processing, shipping integration, a production website, repair-parts inventory, partial claim payments, reopening, and advanced corrections are outside scope.
 
 ## 2 Users and responsibilities
 
@@ -48,6 +53,22 @@ High priority supports workflow or required controls; Medium supports retrieval 
 | FR-14 | High | The system shall identify the authenticated business user and allow a Technician to update only their assigned InProgress order, or start their assigned Open order. |
 | FR-15 | High | The system shall allow an Administrator to maintain accounts, role assignments, locations, and active reference values for reasons, grades, statuses, and roles while preserving referenced history and workflow controls. |
 
+### 3 1 Final project requirements
+
+| ID | Priority | Required behavior |
+| --- | --- | --- |
+| FR-16 | High | The application shall show a dashboard of daily operational metrics: open units by workflow state, units received today, units completed today, open units older than seven days, open work orders and open claims. Managers additionally see today's completed net recovery and the open pipeline's estimated recovery. |
+| FR-17 | High | Selecting a dashboard metric shall open a grid of the underlying units filtered to that metric (drill-down). Selecting a row shall open that unit's detail and history. The grid shall also filter by status, location, overdue and free-text search (reference, SKU, serial). |
+| FR-18 | High | Grids shall load only one page of rows at a time (default 25), with the total row count, and request the next page as the user scrolls or pages. A grid shall never load a whole table. |
+| FR-19 | High | Screens, form fields, drop-down options, action buttons and validation rules (required, minimum value, maximum length, default, help text) shall be generated from workflow metadata (`WorkflowTransition`, `WorkflowActionField`) and INDICATOR/VALUE metadata (`ReferenceValue`), not hard-coded per screen. The database shall enforce the same transitions and roles. |
+| FR-20 | High | An audit trail query screen shall let a user search a returned unit by return ID or external reference and see every version of the unit and its related records (who made the change, what changed, when) from the history tables. It shall support an as-of snapshot and master-data change history, and redact financial values for non-Managers. |
+| FR-21 | High | The application service shall connect with its own system identity and record the acting human user on every change (two identities). A caller cannot act as another user, and nothing can be written without an acting user. |
+| FR-22 | High | Intake shall record the sales region a return came from, chosen from active `Region` values; an unknown or inactive region is rejected. |
+| FR-23 | High | The system shall extract the ODS into a warehouse in columnar storage, as a star schema: a returned-unit fact, a monthly sales fact, and region, date, product, vendor and code dimensions. It shall use a read-only extract account. |
+| FR-24 | High | The warehouse shall be loaded intraday by incremental watermark sweeps, not one end-of-day batch. Each sweep extracts only units changed since the previous watermark, is safe to repeat, leaves the watermark unchanged if it fails, and is logged. |
+| FR-25 | High | The warehouse shall feed a separate reporting database of aggregated marts, refreshed after each sweep. Reporting queries shall simulate the Power BI pull, including quarterly revenue and profit by region (section 7.1). |
+| FR-26 | Medium | The ODS shall be populable with enough fictional data (thousands of units across several quarters and all regions) for paging, filtering, drill-down and aggregation to be visibly meaningful. |
+
 Initial inspection supports intake, PostRepair checks completed work, and Final records an optional additional check before disposition. A passing PostRepair or Final check can qualify a repaired item; both types are not required for the same repair. Section 5 defines their permitted states.
 
 ## 4 Data requirements
@@ -76,7 +97,18 @@ Each ReturnItem is one physical unit; three identical units require three lines,
 
 Status identifies the workflow step; approved outcome is the Manager-selected path. Repair is intermediate. CompletionAt is set when Restocked, Liquidated, or Disposed commits. There is no separate Closed status or generic recovery amount.
 
-ReferenceValue domains are ReturnReason, ConditionGrade, ItemStatus, WorkOrderStatus, ClaimStatus, InspectionType, InspectionResult, Disposition, LocationType, and MovementType. Each FK targets ReferenceValueID; controlled writes require the correct domain and active flag.
+ReferenceValue domains are ReturnReason, ConditionGrade, ItemStatus, WorkOrderStatus, ClaimStatus, InspectionType, InspectionResult, Disposition, LocationType, MovementType and (final project) Region. Each FK targets ReferenceValueID; controlled writes require the correct domain and active flag.
+
+### 4 2 Final project data
+
+| Table / change | Primary key | Information to store |
+| --- | --- | --- |
+| Return (changed) | ReturnID | Adds optional RegionID FK to ReferenceValue (domain Region). |
+| WorkflowTransition | TransitionID | Entity, action code and label, from status (NULL = creation), to status, required role, procedure name, display order, active flag. Unique entity + action + from + to. |
+| WorkflowActionField | ActionFieldID | Entity, action code, field name and label, field type, indicator domain for drop-downs, filter code, default value, required flag, minimum value, maximum length, display order, help text, active flag. |
+| RoleEntitlement | EntitlementID | Role FK, asset type (TABLE/VIEW/PROCEDURE/FUNCTION), asset name, privileges, column scope, active flag. |
+
+Each core table also has a `<Table>History` table with every version of each row (ValidFrom/ValidTo, operation, changed-by login and user, acting system login, change source, transaction ID). The warehouse and reporting schemas are listed in ERD tab 05 and the TDD.
 
 ### 4 1 Relationships for the ERD
 
@@ -158,6 +190,23 @@ UC-04 Claim and review: A Manager records claims/settlement, sales, and reports.
 | RQ-04 Recovery value | For items completed in a chosen period: final outcome, restock estimate, liquidation proceeds, vendor settlement, labor cost, parts cost, disposal cost, and net recovery, with totals by outcome. Manager only. |
 | RQ-05 Turnaround and delays | Count completed items and average elapsed days from receipt to completion by final outcome. Separately list open items older than seven elapsed days, oldest first; exclude open items from completion averages. |
 
+### 7 1 Warehouse reports (simulated Power BI pull)
+
+These run against the reporting database, never the ODS. Revenue and profit use the RQ-04 rules and are recognised in the quarter the unit was completed: revenue = restock estimate + liquidation proceeds + settled vendor cash; cost = repair labor + parts + disposal; profit = revenue − cost.
+
+| ID | Report |
+| --- | --- |
+| PB-01 | Quarterly revenue, cost, profit and margin by region |
+| PB-02 | Profit matrix: region × quarter |
+| PB-03 | Company quarterly trend with quarter-over-quarter and year-over-year growth |
+| PB-04 | Current-quarter region ranking against the same quarter last year |
+| PB-05 | Annual revenue and profit by region |
+| PB-06 | Outcome mix by region, current quarter |
+| PB-07 | Monthly return rate by product, last six months |
+| PB-08 | Vendor claim recovery by vendor |
+| PB-09 | Open pipeline by region and status |
+| PB-10 | Data freshness: which intraday load and ODS watermark the numbers reflect |
+
 Monthly return rate compares same-month activity, not a sales cohort. SalesSummary is unique by product/month, with CalendarMonth represented by the first day of the month. Date filters include the start and exclude the end; reporting uses one documented warehouse time zone.
 
 Net recovery equals restock estimated value plus liquidation proceeds plus received vendor settlement, minus all repair labor, repair parts, and disposal cost. Store the inputs and calculate the total. Show estimates separately from cash; unpaid claims contribute zero. Only the value matching the approved disposition is populated. Aggregate work orders per item before joining other events to prevent duplicate totals. A later settlement changes the report when rerun for that completed item.
@@ -171,6 +220,10 @@ Technicians update only their assigned active work and labor/parts totals. Manag
 AuditLog records protected inserts and changes to status, location, approval, costs, claims, accounts, assignments, roles, and reference values, with actor, time, key, action, old/new values, and transaction identifier. A trigger or trusted process appends entries in the same transaction. Ordinary roles cannot directly write or delete audit rows. Manager and Administrator may inspect authorized views; financial values require Manager access.
 
 For the course trigger demonstration, an authorized movement insert updates CurrentLocationID through one designated trigger. The controlled transaction validates and locks the item and commits the movement, status/completion changes, and audit history together. A forced error or killed transaction rolls back every uncommitted effect, including audit entries for those changes.
+
+### 8 1 Final project security
+
+The application service uses one system account (`wr_app_service`) and binds the acting staff login for each request. Procedures resolve that login to an active AppUser and role exactly as for a direct login. Every history row records both the human (`ChangedByLogin`) and the system (`ActingSystemLogin`, `ChangeSource`). The warehouse extract uses its own read-only account (`wr_etl`): SELECT on base and history tables, with no EXECUTE and no writes.
 
 ## 9 Assumptions and constraints
 
@@ -199,4 +252,20 @@ These are planned implementation tests. Use cases for direct restock, successful
 | AC-11 | FR-11 FR-15 | Administrator adds a reason and edits a grade/status label. Deactivate a reason used only by completed items: history still resolves it; new use fails. Reject referenced deletion/recoding, wrong-domain values, and deactivation needed by open work. Confirm reference edits are audited. |
 
 Midterm evidence will include the ERD, schema and sample-data build scripts, 3NF explanation, role grants and access tests, JOIN/subquery/GROUP BY reports, constraint failures, trigger output, audit capture, and rollback results. Store the FRD in repository Markdown and diagrams as editable .drawio sources with SVG exports and an explanation.
+
+### Final project acceptance criteria
+
+| Test | Requirement links | Expected demonstration |
+| --- | --- | --- |
+| AC-12 | FR-16 FR-17 FR-18 | Dashboard counts match the ODS. Clicking a metric opens the matching filtered grid. The grid returns 25 rows per page with a total count, loads the next page on scroll, and rejects page size 0 or above 200. |
+| AC-13 | FR-19 | Intake and workflow screens show exactly the fields, options and buttons in the metadata for the acting role. Deactivating a transition removes its button and the database rejects the action. A new reason appears in the drop-down without code change. |
+| AC-14 | FR-20 FR-11 | Search a unit by ID or reference. Every change appears with who, what and when. The as-of snapshot reproduces the earlier state. Non-Managers see financial values redacted. History cannot be altered. |
+| AC-15 | FR-21 | Changes made through the app record the human login and `wr_app_service`. With no acting user, or with a spoofed one, the change is rejected. |
+| AC-16 | FR-22 | Intake with a valid region stores it. An unknown region is rejected. Legacy intake without a region still works and reports as Unassigned. |
+| AC-17 | FR-23 FR-26 | Initial load: warehouse unit and sales rows equal the ODS. Revenue, cost and profit by region × quarter equal the ODS `vw_item_recovery`. Columns are stored in compressed column segments. The extract account cannot write or execute. |
+| AC-18 | FR-24 | After ODS activity, the next sweep extracts exactly the changed units and nothing else. A sweep with no changes extracts 0. Re-reading an overlapping window creates no duplicates. A failed sweep keeps the watermark, and the next sweep recovers the change. |
+| AC-19 | FR-25 | Reporting marts total exactly to the warehouse. All ten PB queries run. PB-10 names the latest batch and watermark. After an intraday sweep, PB-01/PB-04 reflect the new activity. |
+| AC-20 | FR-26 | The demo loader produces about 6,000 returns / 13,000 units over 8 quarters and 5 regions, with units in every workflow state, including today. |
+
+The test procedures and results are in the [Testing Plan](warehouse_returns_testing_plan.md); the requirement → implementation → test mapping is in the [Traceability Matrix](traceability_matrix.md).
 

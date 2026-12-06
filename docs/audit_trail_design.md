@@ -76,6 +76,18 @@ CALL sp_get_item_audit_trail('RET-2026-1001', NULL, 1, 25);  -- reference, line 
 
 Grants: `EXECUTE` on the procedure for Manager and Administrator; `SELECT` on `vw_item_audit_trail` for Manager only; `SELECT` on `vw_master_data_change_history` for Manager and Administrator.
 
+## Audit trail query screen (final project GUI)
+
+The **Audit Trail** tab of the app (`app/static/app.js`, `GET /api/audit/*` in `app/main.py`) is built on the objects above:
+
+| Sub-tab | Endpoint → database object | What the user sees |
+| --- | --- | --- |
+| Timeline | `GET /api/audit/item?external_ref=…` → `sp_get_item_audit_trail` | One row per event that changed an important attribute of the unit or its related records: time, entity, attribute, old → new value, who (`ChangedBy`), business action, transaction. Paged 25 rows at a time |
+| As-of snapshot | `GET /api/audit/snapshot?external_ref=…&as_of=…` → `sp_get_item_as_of_snapshot` | The unit and its related rows exactly as they were at a chosen time, rebuilt from the versions whose `[ValidFrom, ValidTo)` contains it |
+| Master data | `GET /api/audit/master` → `sp_get_master_audit_trail` | Paged changes to products, vendors, locations, users, roles and reference values |
+
+Every app request runs as `wr_app_service` on behalf of the acting user (`sp_set_app_context`), so history rows record both identities (`ChangedByLogin`, `ActingSystemLogin`) and the channel (`ChangeSource = UI`). Financial values are redacted for non-Managers. The 17 history tables also serve as the **warehouse watermark source** (`ValidFrom` index): see `warehouse/README.md`. Tests: AT 4–5, API-06, MT-07.
+
 ## Measured results (MySQL 8.4.11)
 
 From `tests/results/` and a scaled run with `database/06_performance/`:

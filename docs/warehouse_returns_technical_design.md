@@ -1,9 +1,9 @@
 # Warehouse Returns and Refurbishment Tracking System
 
-Technical Design Document - midterm design 1.0  
-Rajdeep Villuri and Hunter Yee | Database Systems Implementations | October 24, 2026
+Technical Design Document - final project design 2.0  
+Rajdeep Villuri and Hunter Yee | Database Systems Implementations | December 2026 (midterm design 1.0: October 24, 2026)
 
-**Baseline:** [FRD 2.1](warehouse_returns_frd_simplified_v2_1.md) and [ERD 2.1](warehouse_returns_erd_v2_1.md). This document specifies the implementation; it does not claim that a database has been built or tested. The FRD and ERD now use the selected local composite work-order key described in Section 3. SQL implementation follows this design.
+**Baseline:** [FRD 3.0](warehouse_returns_frd_simplified_v2_1.md) and [ERD tabs 01–05](warehouse_returns_erd_v2_1.md). Sections 1–8 are the midterm design, now implemented and tested. Sections 10–12 add the final project: the application service and GUI, the data warehouse and reporting, and the ODS changes they needed. Testing is in the [Testing Plan](warehouse_returns_testing_plan.md); requirement → implementation → test mapping is in the [Traceability Matrix](traceability_matrix.md). The FRD and ERD now use the selected local composite work-order key described in Section 3. SQL implementation follows this design.
 
 ## 1. Implementation scope and technology
 
@@ -18,6 +18,21 @@ IDs use unsigned integer types; event times use DATETIME(6); monetary inputs use
 For the fictional demonstration, propose UTC for stored event timestamps and reporting boundaries. Each connection explicitly sets its time zone. This is a project convention to approve before seeding, not an inference about a real warehouse's location. Reports take inclusive start and exclusive end timestamps. CalendarMonth is the first day of the reporting month.
 
 ## 2. Architecture and data flow
+
+**Final project architecture:**
+
+```
+                    ┌──────────────────────── Part 1: operational ────────────────────────┐
+ Browser GUI ──HTTP──▶ App service (FastAPI, app/)  ──wr_app_service + acting user──▶  MySQL 8.4 ODS
+ (dashboard, grids,     metadata-driven dispatch                                        18 tables, 17 <T>History,
+  forms, audit tab)                                                                     procedures, triggers, grants
+                                                                                              │  wr_etl (read-only)
+                    ┌──────────── Part 2: analytical ────────────┐                            ▼  intraday watermark sweep
+ report.py (Power BI) ◀── reporting.duckdb (rpt marts) ◀── refresh ── warehouse.duckdb (dw star schema, columnar)
+```
+
+The paragraphs below describe the midterm client, which still works for SQL demonstrations.
+
 
 The midterm client is a SQL client connected to one MySQL database. Staff connect through individual limited database accounts. Stored procedures form the controlled write boundary; procedures and reporting views read/write the normalized business tables. Database triggers update item location and append the corresponding item audit history. There is no independently deployed service or production website in this milestone.
 
@@ -202,13 +217,14 @@ For class-sized data, do not add caches, partitions, replicas or scheduled summa
 
 Database deliverables are structured under `database/` and executed deterministically via `build/build_database.sh` according to `database/manifest.txt`:
 1. `00_create_database.sql`: Confirms target schema context.
-2. `01_schema/010_tables.sql`: 15 base DDL tables with primary keys, composite keys, foreign keys, and CHECK constraints.
+2. `01_schema/010_tables.sql`: 18 base tables (15 business + 3 metadata) with primary keys, composite keys, foreign keys, and CHECK constraints; `020_history_tables.sql`: 17 history tables; `030_schema_build.sql`: build stamp.
 3. `02_programmability/010_views.sql`: `vw_open_items` (operational) and `vw_item_recovery` (manager financial recovery).
 4. `02_programmability/020_functions.sql`: Helper stored routines documentation.
 5. `02_programmability/030_procedures.sql`: Transactional stored procedures for intake, inspections, disposition approvals, repairs, movements, claims, and sales summaries.
 6. `02_programmability/040_triggers.sql`: Inventory movement automation triggers and append-only triggers on `AuditLog`.
 7. `03_security/010_roles.sql` & `020_grants.sql`: Five functional roles (`wr_role_*`), demonstration login accounts, and least-privilege grants.
-8. `04_seed/010_reference_data.sql` & `020_sample_data.sql`: 50 domain codes, baseline users, vendors, products, locations, and return scenarios.
+8. `04_seed/010_reference_data.sql` & `020_sample_data.sql`: 55 domain codes (including 5 regions), workflow/field/entitlement metadata, baseline users, vendors, products, locations, and return scenarios.
+   Also `02_programmability/050`–`070`: history triggers, audit trail objects, metadata and app API procedures. After the build, `07_demo_data/010_load_demo_volume.sql` loads the demo volume.
 9. `05_validation/`: Object count verification (`010_object_validation.sql`), seed data checks (`020_data_validation.sql`), and report queries (`030_smoke_tests.sql` for RQ-01–05).
 
 | Demonstration | Evidence to collect | FRD link |
@@ -226,9 +242,9 @@ For the killed-transaction test, use a restricted local **demonstration-only har
 
 Sample scenarios include direct restock, successful repair, failed repair then liquidation, disposal, a pre-existing claim settled after completion and an overdue open item. Include two Technicians to demonstrate assignment restrictions and multiple events to catch duplicate financial totals. Use fictional records only.
 
-## 9. Traceability and remaining work
+## 9. Traceability
 
-Each functional requirement maps to the database objects that implement it and the acceptance criteria and automated checks that verify it. All checks run in `tests/acceptance_tests.sh` (AC-01–AC-11) or `tests/audit_trail_tests.sh` (AT). Results are committed in `tests/results/`; latest run: 123/123 and 54/54 on MySQL 8.4.11.
+Each functional requirement maps to the database objects that implement it and the acceptance criteria and automated checks that verify it. All checks run in `tests/acceptance_tests.sh` (AC-01–AC-11) or `tests/audit_trail_tests.sh` (AT). Results are committed in `tests/results/`.
 
 | FR | Implementation | Verified by |
 | --- | --- | --- |
@@ -248,7 +264,57 @@ Each functional requirement maps to the database objects that implement it and t
 | FR-14 Actor, technician scope | `USER()` → active `AppUser` + active role in every procedure; assigned-technician checks | AC-03, security check "MySQL grant alone is not enough" |
 | FR-15 Administration | Admin grants on accounts/roles/locations/reference values; guard triggers `trg_referencevalue_guard_bu`, `trg_location_guard_bu`, `trg_appuser_guard_bu`, `trg_role_guard_bu`; `vw_master_data_change_history` | AC-10, AC-11, AT section 8 |
 
-Remaining work for the final project: application service and GUI (dashboard, drill-down, metadata-driven screens, paged grids, audit trail screen); column-based data warehouse with intraday watermark loads and a reporting database; Testing Plan document; ERD update for the history, build-stamp, warehouse and reporting schemas.
+**Final project:** FR-16 … FR-26 and their tests (API-nn, WH-nn, MT-nn) are mapped in the [Traceability Matrix](traceability_matrix.md), which supersedes this table for the final submission. Latest results: acceptance 122 passed / 1 skipped, audit trail 54, metadata 25, app API 26, warehouse 32, all with 0 failures ([Testing Plan §11](warehouse_returns_testing_plan.md)).
+
+## 10. Application service and GUI (final project Part 1)
+
+Implemented in `app/` (see [app/README.md](../app/README.md)): FastAPI + PyMySQL with a static HTML/JS front end. There is no build step.
+
+| Concern | Design |
+| --- | --- |
+| Identity | The service connects only as `wr_app_service` (system identity). For every request it calls `sp_set_app_context(<acting login>, 'UI')` and finishes with `sp_clear_app_context()`. `fn_audit_login()` returns the acting human for the service account and the connection user otherwise, so every procedure resolves and authorises the human exactly as for a direct login. A direct staff login cannot set a context, and setting `@wr_on_behalf_of` itself is ignored. History rows store `ChangedByLogin` (human), `ActingSystemLogin` (system) and `ChangeSource`. |
+| Metadata-driven screens | `GET /api/metadata/workflow` returns the role-permitted `WorkflowTransition` rows (buttons) and their `WorkflowActionField` rows (form fields: type, label, required, min, max length, default, help, indicator domain). `GET /api/metadata/indicators` returns `ReferenceValue` options in `DisplayOrder`. The GUI renders forms and client-side validation from these rows. `POST /api/workflow/execute` dispatches by `ActionCode` to the controlled procedure, which re-validates the transition (`sp_internal_validate_transition`), so the client is never trusted. |
+| Dashboard and drill-down | `sp_get_operational_dashboard` returns one row of KPIs (financial tiles only for Managers). Each KPI card opens the open-items grid with the matching filter. A row opens `GET /api/items/{id}/{line}`. |
+| Paged grids | `sp_get_open_items_page(status, location, search, overdue, page, size)` returns a summary result set (total rows and pages) and one `LIMIT/OFFSET` page. The GUI requests 25 rows at a time, using an `IntersectionObserver` sentinel to fetch the next page as the user scrolls. Page size is limited to 1–200 in both the API and the procedure. |
+| Audit trail screen | Built on the history tables (see [audit_trail_design.md](audit_trail_design.md)): a paged timeline, an as-of snapshot, and master-data history, with financial redaction for non-Managers. |
+
+## 11. Data warehouse and reporting (final project Part 2)
+
+Implemented in `warehouse/` (see [warehouse/README.md](../warehouse/README.md)); ERD tab 05.
+
+**Technology:** DuckDB, an embedded columnar engine with compressed column segments, for both the warehouse and the reporting database. MySQL's InnoDB is a row store, and MySQL's columnar option (HeatWave) is only available on Oracle Cloud. DuckDB stores each column in its own compressed segments (`etl.py status` prints `pragma_storage_info`; test WH-07), so aggregate queries read only the columns they need. It runs from a file with no server to operate.
+
+**Schema (`dw`):**
+- `fact_return_item` is an accumulating snapshot at returned-unit grain. Its key is the ODS item key, so a unit is updated in place as it moves through the workflow.
+- `fact_sales_monthly` is at product × month grain.
+- The dimensions use the ODS IDs as keys. They are small, reference-like and never re-keyed. `dim_region` adds member 0, "Unassigned".
+- `dim_date` (2024–2030) plays the received, approved and completion roles. `dim_code` plays the status, outcome, reason and claim-status roles.
+
+**Money rules** are identical to `vw_item_recovery`: revenue = restock estimate + liquidation proceeds + settled vendor cash; cost = labor + parts + disposal; profit = net recovery, recognised in the completion quarter. WH-02 reconciles the warehouse against that view by region × quarter.
+
+**Intraday watermark sweep** (`etl.py sweep`, scheduled by `etl.py schedule --every 900` or cron):
+
+1. Extract as `wr_etl` (SELECT on base and history tables only) inside `START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY`. `hi = UTC_TIMESTAMP(6)` is read in the same snapshot, so every extracted row is consistent with the watermark.
+2. Window = `(last_high_water − lookback, hi]`, default lookback 300 s. `ValidFrom` is the statement time, not the commit time, so a transaction that wrote before the previous watermark but committed after it is re-read. Duplicates are impossible because the load is an upsert by business key (WH-04).
+3. Changed units = keys in `ReturnItemHistory ∪ WorkOrderHistory ∪ VendorClaimHistory ∪ ReturnHeaderHistory` within the window, using the `ix_*h_valid_from` indexes. One query extracts their current state with labor/parts pre-aggregated per unit, as RQ-04 requires. A unit missing from the base table is deleted from the fact. `SalesSummaryHistory` drives `fact_sales_monthly` in the same way.
+4. Dimensions are fully reloaded, from the same snapshot, only when `ReferenceValueHistory`, `ProductHistory` or `VendorHistory` changed (WH-10).
+5. Load: stage the rows, delete the matching keys and insert the new versions. Facts, dimensions, the watermark and the `etl_batch` row all commit in **one DuckDB transaction**. On failure the transaction rolls back, a FAILED batch row is written, the watermark stays, and the next sweep covers the window again (WH-05).
+
+**Reporting database** (`reporting.duckdb`, schema `rpt`): `etl.py refresh` attaches the warehouse READ ONLY and rebuilds seven aggregated marts in one transaction, so a BI reader never sees a half-refreshed set. `warehouse/report.py` simulates the Power BI dataset refresh: it runs the named queries PB-01 … PB-10 read-only and can export CSV.
+
+**Measured:** initial load of 13,027 units in 3.0 s; incremental sweep of 94 changed units in 0.04 s; refresh in 0.02 s; PB queries in a few milliseconds (Testing Plan §8).
+
+## 12. ODS changes made for the final project
+
+| Change | Reason | Compatibility |
+| --- | --- | --- |
+| `ReturnHeader.RegionID INT NULL` → `ReferenceValue` (domain `Region`, 5 codes), index `ix_return_region` | The warehouse reports by region (FR-22) | Nullable; existing rows and callers are unaffected |
+| `sp_register_return_with_region(ref, region, items)`. `sp_register_return(ref, items)` now delegates to it with NULL region | Region must be validated in the intake transaction | The two-argument signature and all existing callers are unchanged |
+| `WorkflowActionField` row `region` (indicator, domain `Region`, required). The GUI treats `external_ref` and `region` as header fields | The region field appears on the intake screen through metadata (FR-19) | Data only, plus one GUI constant |
+| Read-only role and login `wr_role_etl` / `wr_etl` | Least-privilege warehouse extract (FR-23) | Unlocked by the build with the other demo logins |
+| Open-serial check in intake is a locking read | Defect D-2: a concurrent intake could pass a snapshot check | No behaviour change apart from the fix |
+| `050_history_triggers.sql` `DELIMITER $$` restored and regenerated | Defect D-1: a fresh build failed | Generated file; the generator's header was aligned |
+| `database/07_demo_data/010_load_demo_volume.sql` (not in the manifest) | Demo volume (FR-26) | Run after the build |
 
 ## References
 
