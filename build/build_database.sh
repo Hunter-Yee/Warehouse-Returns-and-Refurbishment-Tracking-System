@@ -139,7 +139,7 @@ SHARED=$(mysql_admin --skip-column-names --execute="
 SELECT GROUP_CONCAT(DISTINCT p.Db ORDER BY p.Db SEPARATOR ', ') FROM (
   SELECT Db, User FROM mysql.db UNION ALL SELECT Db, User FROM mysql.tables_priv UNION ALL SELECT Db, User FROM mysql.procs_priv
 ) p JOIN information_schema.SCHEMATA s ON s.SCHEMA_NAME = p.Db
-WHERE (p.User LIKE 'wr\\_role\\_%' OR p.User IN ('wr_owner', 'wr_app_service')) AND p.Db <> '${TARGET_DB}' AND p.Db NOT IN ('performance_schema', 'mysql', 'sys');" 2>>"$ERROR_LOG") || fail 'Shared account check failed'
+WHERE (p.User LIKE 'wr\\_role\\_%' OR p.User IN ('wr_owner', 'wr_app_service', 'wr_etl')) AND p.Db <> '${TARGET_DB}' AND p.Db NOT IN ('performance_schema', 'mysql', 'sys');" 2>>"$ERROR_LOG") || fail 'Shared account check failed'
 if [ -n "$SHARED" ] && [ "$SHARED" != 'NULL' ]; then
   if [ "$ALLOW_SHARED_ACCOUNTS" = '1' ]; then
     log "WARNING: wr_* roles/logins are shared with existing schema(s): $SHARED (ALLOW_SHARED_ACCOUNTS=1)"
@@ -166,7 +166,7 @@ done
 # be left without the intended password. Quotes/backslashes are escaped for the SQL literal.
 SQL_PASSWORD=${DEMO_PASSWORD//\\/\\\\}
 SQL_PASSWORD=${SQL_PASSWORD//\'/\'\'}
-for u in wr_receiving01 wr_inspector01 wr_technician01 wr_technician02 wr_manager01 wr_admin01 wr_app_service; do
+for u in wr_receiving01 wr_inspector01 wr_technician01 wr_technician02 wr_manager01 wr_admin01 wr_app_service wr_etl; do
   mysql_admin --execute="ALTER USER '$u'@'localhost' IDENTIFIED BY '$SQL_PASSWORD' ACCOUNT UNLOCK;" >>"$LOG" 2>>"$ERROR_LOG" \
     || fail "Could not set the password for $u"
 done

@@ -1,0 +1,43 @@
+# App service API tests on wr_regress (20261206T221428Z), service on port 53233
+
+## API-01  Health: the service connects with its own system identity (FR-21)
+PASS  GET /api/health is OK and reports systemIdentity wr_app_service
+PASS  A request without an acting user is refused
+
+## API-02  Dashboard metrics match the ODS (FR-16)
+PASS  TotalOpenItems = ODS open units (30)
+PASS  ReceivedTodayCount = ODS units received today (27)
+PASS  Manager dashboard includes financial tiles
+PASS  Receiving dashboard has the financial tiles redacted
+
+## API-03  Drill-down grid loads one page at a time (FR-17, FR-18)
+PASS  Page 1 returns 25 rows and TotalRows = open units (30)
+PASS  Page 2 is a separate load with different rows
+PASS  Drill-down by status returns only AwaitingInspection rows, total = ODS (26)
+PASS  Page size above 200 is rejected (never a full-table load)
+PASS  Clicking a grid row opens the unit detail
+
+## API-04  Screens come from metadata, scoped by role (FR-19)
+PASS  Intake form fields are the WorkflowActionField rows (external_ref, region, sku, serial, reason, location)
+PASS  Region field is an indicator bound to the Region domain and required
+PASS  Region drop-down options come from ReferenceValue in DisplayOrder
+PASS  Inspector is not offered the Receiving-only intake action
+
+## API-05  Intake through the app records region and both identities (FR-21, FR-22)
+PASS  REGISTER_RETURN succeeds
+PASS  Header stored with region Southwest; history = wr_receiving01 via wr_app_service, source UI
+PASS  Unknown region is rejected by the database
+PASS  An Inspector cannot register a return through the app
+
+## API-06  Audit trail screen: history, as-of snapshot, redaction (FR-20)
+PASS  Inspector records an inspection through the app
+PASS  Audit search by external reference returns the unit's events with who/when
+PASS  As-of snapshot at intake time shows the unit as AwaitingInspection
+PASS  Current snapshot shows AwaitingDecision after the inspection
+PASS  Non-Managers get the audit trail too (redacted rows, no error)
+PASS  Master-data change history is paged (10 rows max)
+
+## API-07  Static GUI is served
+PASS  GET / serves the single-page GUI
+
+## Summary: 26 passed, 0 failed

@@ -5,7 +5,7 @@
 -- fn_audit_source() and fn_audit_transaction_id() in 020_functions.sql. An UPDATE that changes no
 -- column writes nothing. Guard triggers make history tables append-only: the only update
 -- allowed is closing the open version (setting ValidTo once).
-DELIMITER 
+DELIMITER $$
 
 -- AppUser -> AppUserHistory
 DROP TRIGGER IF EXISTS trg_appuser_hist_ai$$
@@ -392,8 +392,8 @@ DROP TRIGGER IF EXISTS trg_returnheader_hist_ai$$
 CREATE DEFINER='wr_owner'@'localhost' TRIGGER trg_returnheader_hist_ai AFTER INSERT ON ReturnHeader
 FOR EACH ROW
 BEGIN
- INSERT INTO ReturnHeaderHistory (ReturnID, ExternalReference, ReceivedAt, ReceivingUserID, ValidFrom, ValidTo, Operation, ChangedByLogin, ChangedByUserID, ActingSystemLogin, ChangeSource, TransactionID)
- VALUES (NEW.ReturnID, NEW.ExternalReference, NEW.ReceivedAt, NEW.ReceivingUserID, UTC_TIMESTAMP(6), '9999-12-31 23:59:59.999999', 'I', COALESCE(fn_audit_login(), fn_audit_system_login()), fn_audit_user_id(), fn_audit_system_login(), fn_audit_source(), fn_audit_transaction_id());
+ INSERT INTO ReturnHeaderHistory (ReturnID, ExternalReference, ReceivedAt, ReceivingUserID, RegionID, ValidFrom, ValidTo, Operation, ChangedByLogin, ChangedByUserID, ActingSystemLogin, ChangeSource, TransactionID)
+ VALUES (NEW.ReturnID, NEW.ExternalReference, NEW.ReceivedAt, NEW.ReceivingUserID, NEW.RegionID, UTC_TIMESTAMP(6), '9999-12-31 23:59:59.999999', 'I', COALESCE(fn_audit_login(), fn_audit_system_login()), fn_audit_user_id(), fn_audit_system_login(), fn_audit_source(), fn_audit_transaction_id());
 END$$
 DROP TRIGGER IF EXISTS trg_returnheader_hist_au$$
 CREATE DEFINER='wr_owner'@'localhost' TRIGGER trg_returnheader_hist_au AFTER UPDATE ON ReturnHeader
@@ -403,11 +403,12 @@ BEGIN
  IF NOT (OLD.ReturnID <=> NEW.ReturnID
    AND OLD.ExternalReference <=> NEW.ExternalReference
    AND OLD.ReceivedAt <=> NEW.ReceivedAt
-   AND OLD.ReceivingUserID <=> NEW.ReceivingUserID) THEN
+   AND OLD.ReceivingUserID <=> NEW.ReceivingUserID
+   AND OLD.RegionID <=> NEW.RegionID) THEN
   UPDATE ReturnHeaderHistory SET ValidTo = v_now
   WHERE ReturnID = OLD.ReturnID AND ValidTo = '9999-12-31 23:59:59.999999';
-  INSERT INTO ReturnHeaderHistory (ReturnID, ExternalReference, ReceivedAt, ReceivingUserID, ValidFrom, ValidTo, Operation, ChangedByLogin, ChangedByUserID, ActingSystemLogin, ChangeSource, TransactionID)
-  VALUES (NEW.ReturnID, NEW.ExternalReference, NEW.ReceivedAt, NEW.ReceivingUserID, v_now, '9999-12-31 23:59:59.999999', 'U', COALESCE(fn_audit_login(), fn_audit_system_login()), fn_audit_user_id(), fn_audit_system_login(), fn_audit_source(), fn_audit_transaction_id());
+  INSERT INTO ReturnHeaderHistory (ReturnID, ExternalReference, ReceivedAt, ReceivingUserID, RegionID, ValidFrom, ValidTo, Operation, ChangedByLogin, ChangedByUserID, ActingSystemLogin, ChangeSource, TransactionID)
+  VALUES (NEW.ReturnID, NEW.ExternalReference, NEW.ReceivedAt, NEW.ReceivingUserID, NEW.RegionID, v_now, '9999-12-31 23:59:59.999999', 'U', COALESCE(fn_audit_login(), fn_audit_system_login()), fn_audit_user_id(), fn_audit_system_login(), fn_audit_source(), fn_audit_transaction_id());
  END IF;
 END$$
 DROP TRIGGER IF EXISTS trg_returnheader_hist_ad$$
@@ -417,8 +418,8 @@ BEGIN
  DECLARE v_now DATETIME(6) DEFAULT UTC_TIMESTAMP(6);
   UPDATE ReturnHeaderHistory SET ValidTo = v_now
   WHERE ReturnID = OLD.ReturnID AND ValidTo = '9999-12-31 23:59:59.999999';
- INSERT INTO ReturnHeaderHistory (ReturnID, ExternalReference, ReceivedAt, ReceivingUserID, ValidFrom, ValidTo, Operation, ChangedByLogin, ChangedByUserID, ActingSystemLogin, ChangeSource, TransactionID)
- VALUES (OLD.ReturnID, OLD.ExternalReference, OLD.ReceivedAt, OLD.ReceivingUserID, v_now, v_now, 'D', COALESCE(fn_audit_login(), fn_audit_system_login()), fn_audit_user_id(), fn_audit_system_login(), fn_audit_source(), fn_audit_transaction_id());
+ INSERT INTO ReturnHeaderHistory (ReturnID, ExternalReference, ReceivedAt, ReceivingUserID, RegionID, ValidFrom, ValidTo, Operation, ChangedByLogin, ChangedByUserID, ActingSystemLogin, ChangeSource, TransactionID)
+ VALUES (OLD.ReturnID, OLD.ExternalReference, OLD.ReceivedAt, OLD.ReceivingUserID, OLD.RegionID, v_now, v_now, 'D', COALESCE(fn_audit_login(), fn_audit_system_login()), fn_audit_user_id(), fn_audit_system_login(), fn_audit_source(), fn_audit_transaction_id());
 END$$
 
 DROP TRIGGER IF EXISTS trg_returnheaderh_guard_bu$$
@@ -431,6 +432,7 @@ BEGIN
     AND OLD.ExternalReference <=> NEW.ExternalReference
     AND OLD.ReceivedAt <=> NEW.ReceivedAt
     AND OLD.ReceivingUserID <=> NEW.ReceivingUserID
+    AND OLD.RegionID <=> NEW.RegionID
     AND OLD.ValidFrom <=> NEW.ValidFrom
     AND OLD.Operation <=> NEW.Operation
     AND OLD.ChangedByLogin <=> NEW.ChangedByLogin

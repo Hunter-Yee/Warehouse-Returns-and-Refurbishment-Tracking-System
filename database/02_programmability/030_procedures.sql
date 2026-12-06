@@ -129,14 +129,19 @@ END$$
 -- ---------------------------------------------------------------------------
 -- Return Intake
 
-DROP PROCEDURE IF EXISTS sp_register_return$$
-CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_register_return(
+-- sp_register_return_with_region: full intake. p_region_code is the ReferenceValue 'Region'
+-- code the return came from (NULL allowed = not captured). sp_register_return below keeps the
+-- original two-argument signature for existing callers and passes NULL.
+DROP PROCEDURE IF EXISTS sp_register_return_with_region$$
+CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_register_return_with_region(
  IN p_external_ref VARCHAR(100),
+ IN p_region_code VARCHAR(32),
  IN p_items JSON
 )
 SQL SECURITY DEFINER
 BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL;
+ DECLARE v_region_id INT UNSIGNED DEFAULT NULL;
  DECLARE v_return_id INT UNSIGNED DEFAULT NULL;
  DECLARE v_item_count INT DEFAULT 0;
  DECLARE v_idx INT DEFAULT 0;
@@ -183,8 +188,17 @@ BEGIN
 
  CALL sp_internal_validate_transition('ReturnItem', 'REGISTER_RETURN', NULL, v_status_id, v_actor);
 
- INSERT INTO ReturnHeader(ExternalReference, ReceivedAt, ReceivingUserID)
- VALUES (p_external_ref, UTC_TIMESTAMP(6), v_actor);
+ SET p_region_code = NULLIF(TRIM(p_region_code), '');
+ IF p_region_code IS NOT NULL THEN
+  SELECT ReferenceValueID INTO v_region_id FROM ReferenceValue
+  WHERE Domain='Region' AND Code=p_region_code AND IsActive=1 LIMIT 1;
+  IF v_region_id IS NULL THEN
+   SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='Invalid or inactive region';
+  END IF;
+ END IF;
+
+ INSERT INTO ReturnHeader(ExternalReference, ReceivedAt, ReceivingUserID, RegionID)
+ VALUES (p_external_ref, UTC_TIMESTAMP(6), v_actor, v_region_id);
  SET v_return_id = LAST_INSERT_ID();
  SET v_tx = fn_audit_transaction_id();
 
@@ -215,9 +229,12 @@ BEGIN
   END IF;
 
   IF v_serial IS NOT NULL THEN
+   -- Locking read: after waiting on the Product row lock above, a plain (snapshot) read would
+   -- still miss a unit the other session just committed, letting both intakes succeed.
    SELECT COUNT(*) INTO v_open_serial_count
    FROM ReturnItem
-   WHERE ProductID=v_product_id AND SerialNumber=v_serial AND CompletionAt IS NULL;
+   WHERE ProductID=v_product_id AND SerialNumber=v_serial AND CompletionAt IS NULL
+   FOR UPDATE;
    IF v_open_serial_count > 0 THEN
     SIGNAL SQLSTATE '45009' SET MYSQL_ERRNO=50009, MESSAGE_TEXT='Product and serial number already has an open return item';
    END IF;
@@ -251,10 +268,20 @@ BEGIN
  INSERT INTO AuditLog(UserID, RecordedAt, Action, EntityName, RecordKey, OldValues, NewValues, TransactionID)
  VALUES (v_actor, UTC_TIMESTAMP(6), 'RETURN_REGISTERED', 'ReturnHeader',
   JSON_OBJECT('ReturnID', v_return_id), NULL,
-  JSON_OBJECT('ExternalReference', p_external_ref, 'ItemCount', v_item_count), v_tx);
+  JSON_OBJECT('ExternalReference', p_external_ref, 'Region', p_region_code, 'ItemCount', v_item_count), v_tx);
 
  COMMIT;
  SELECT v_return_id AS ReturnID;
+END$$
+
+DROP PROCEDURE IF EXISTS sp_register_return$$
+CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_register_return(
+ IN p_external_ref VARCHAR(100),
+ IN p_items JSON
+)
+SQL SECURITY DEFINER
+BEGIN
+ CALL sp_register_return_with_region(p_external_ref, NULL, p_items);
 END$$
 
 DROP PROCEDURE IF EXISTS sp_register_single_return$$

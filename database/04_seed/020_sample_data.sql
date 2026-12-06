@@ -41,12 +41,12 @@ INSERT INTO Location (LocationCode, LocationName, LocationTypeID) VALUES
  ('LIQ-01','Liquidation dispatch', (SELECT ReferenceValueID FROM ReferenceValue WHERE Domain='LocationType' AND Code='LiquidationExit')),
  ('DIS-01','Disposal dispatch', (SELECT ReferenceValueID FROM ReferenceValue WHERE Domain='LocationType' AND Code='DisposalExit'));
 
-INSERT INTO ReturnHeader (ExternalReference, ReceivedAt, ReceivingUserID) VALUES
- ('RET-2026-1001','2026-10-10 09:00:00', (SELECT UserID FROM AppUser WHERE LoginIdentifier='wr_receiving01')),
- ('RET-2026-1002','2026-10-14 10:00:00', (SELECT UserID FROM AppUser WHERE LoginIdentifier='wr_receiving01')),
- ('RET-2026-1003','2026-10-18 11:00:00', (SELECT UserID FROM AppUser WHERE LoginIdentifier='wr_receiving01')),
- ('RET-2026-1004','2026-10-21 09:30:00', (SELECT UserID FROM AppUser WHERE LoginIdentifier='wr_receiving01')),
- ('RET-2026-1005','2026-10-23 14:00:00', (SELECT UserID FROM AppUser WHERE LoginIdentifier='wr_receiving01'));
+INSERT INTO ReturnHeader (ExternalReference, ReceivedAt, ReceivingUserID, RegionID) VALUES
+ ('RET-2026-1001','2026-10-10 09:00:00', (SELECT UserID FROM AppUser WHERE LoginIdentifier='wr_receiving01'), (SELECT ReferenceValueID FROM ReferenceValue WHERE Domain='Region' AND Code='Northeast')),
+ ('RET-2026-1002','2026-10-14 10:00:00', (SELECT UserID FROM AppUser WHERE LoginIdentifier='wr_receiving01'), (SELECT ReferenceValueID FROM ReferenceValue WHERE Domain='Region' AND Code='Midwest')),
+ ('RET-2026-1003','2026-10-18 11:00:00', (SELECT UserID FROM AppUser WHERE LoginIdentifier='wr_receiving01'), (SELECT ReferenceValueID FROM ReferenceValue WHERE Domain='Region' AND Code='West')),
+ ('RET-2026-1004','2026-10-21 09:30:00', (SELECT UserID FROM AppUser WHERE LoginIdentifier='wr_receiving01'), (SELECT ReferenceValueID FROM ReferenceValue WHERE Domain='Region' AND Code='Southeast')),
+ ('RET-2026-1005','2026-10-23 14:00:00', (SELECT UserID FROM AppUser WHERE LoginIdentifier='wr_receiving01'), (SELECT ReferenceValueID FROM ReferenceValue WHERE Domain='Region' AND Code='Southwest'));
 
 -- Each item is a separate physical unit and initially awaits inspection.
 INSERT INTO ReturnItem

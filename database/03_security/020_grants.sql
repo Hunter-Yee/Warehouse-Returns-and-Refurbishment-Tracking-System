@@ -40,6 +40,7 @@ GRANT EXECUTE ON PROCEDURE sp_get_open_items_page TO 'wr_role_receiving', 'wr_ro
 
 -- 3. Receiving: intake and permitted movement (procedures only)
 GRANT EXECUTE ON PROCEDURE sp_register_return TO 'wr_role_receiving';
+GRANT EXECUTE ON PROCEDURE sp_register_return_with_region TO 'wr_role_receiving';
 GRANT EXECUTE ON PROCEDURE sp_register_single_return TO 'wr_role_receiving';
 GRANT EXECUTE ON PROCEDURE sp_move_item TO 'wr_role_receiving';
 
@@ -141,6 +142,7 @@ GRANT EXECUTE ON PROCEDURE sp_get_master_audit_trail TO 'wr_role_app_service';
 GRANT EXECUTE ON PROCEDURE sp_admin_add_return_reason TO 'wr_role_app_service';
 GRANT EXECUTE ON PROCEDURE sp_admin_set_transition_active TO 'wr_role_app_service';
 GRANT EXECUTE ON PROCEDURE sp_register_return TO 'wr_role_app_service';
+GRANT EXECUTE ON PROCEDURE sp_register_return_with_region TO 'wr_role_app_service';
 GRANT EXECUTE ON PROCEDURE sp_register_single_return TO 'wr_role_app_service';
 GRANT EXECUTE ON PROCEDURE sp_record_initial_inspection TO 'wr_role_app_service';
 GRANT EXECUTE ON PROCEDURE sp_record_postrepair_inspection TO 'wr_role_app_service';
@@ -158,5 +160,29 @@ GRANT EXECUTE ON PROCEDURE sp_deny_claim TO 'wr_role_app_service';
 GRANT EXECUTE ON PROCEDURE sp_cancel_claim TO 'wr_role_app_service';
 GRANT EXECUTE ON PROCEDURE sp_settle_claim TO 'wr_role_app_service';
 GRANT EXECUTE ON PROCEDURE sp_enter_monthly_sales TO 'wr_role_app_service';
+
+-- 8. Warehouse ETL extract account (final project Part 2). Read-only: the intraday loader
+--    reads base tables plus the temporal history tables (its ValidFrom watermark source).
+--    No EXECUTE, no write privilege of any kind.
+GRANT SELECT ON AppUser TO 'wr_role_etl';
+GRANT SELECT ON ReferenceValue TO 'wr_role_etl';
+GRANT SELECT ON Vendor TO 'wr_role_etl';
+GRANT SELECT ON Location TO 'wr_role_etl';
+GRANT SELECT ON Product TO 'wr_role_etl';
+GRANT SELECT ON ReturnHeader TO 'wr_role_etl';
+GRANT SELECT ON ReturnItem TO 'wr_role_etl';
+GRANT SELECT ON SalesSummary TO 'wr_role_etl';
+GRANT SELECT ON WorkOrder TO 'wr_role_etl';
+GRANT SELECT ON Inspection TO 'wr_role_etl';
+GRANT SELECT ON VendorClaim TO 'wr_role_etl';
+GRANT SELECT ON ReferenceValueHistory TO 'wr_role_etl';
+GRANT SELECT ON VendorHistory TO 'wr_role_etl';
+GRANT SELECT ON ProductHistory TO 'wr_role_etl';
+GRANT SELECT ON ReturnHeaderHistory TO 'wr_role_etl';
+GRANT SELECT ON ReturnItemHistory TO 'wr_role_etl';
+GRANT SELECT ON SalesSummaryHistory TO 'wr_role_etl';
+GRANT SELECT ON WorkOrderHistory TO 'wr_role_etl';
+GRANT SELECT ON InspectionHistory TO 'wr_role_etl';
+GRANT SELECT ON VendorClaimHistory TO 'wr_role_etl';
 
 FLUSH PRIVILEGES;

@@ -4,24 +4,37 @@
 
 Rajdeep Villuri and Hunter Yee
 
-Current design: **FRD 2.1, ERD 2.1 and Technical Design 1.0**, synchronized October 24, 2026. The model has **15 tables**, plus **14 history tables** that keep every version of every row for the audit trail. WorkOrder uses the composite key `(ReturnID, LineNumber, WorkOrderNumber)`; the number is local to each returned item.
+Current design: **FRD 3.0, ERD (tabs 01–05) and Technical Design 2.0**, final project, December 2026. The ODS has **18 tables** (15 business + 3 metadata), plus **17 history tables** that keep every version of every row for the audit trail. A DuckDB warehouse and reporting database are fed from it intraday. WorkOrder uses the composite key `(ReturnID, LineNumber, WorkOrderNumber)`; the number is local to each returned item.
 
 ## Current documents
 
 - [Functional requirements](docs/warehouse_returns_frd_simplified_v2_1.md)
 - [Technical design and normalization](docs/warehouse_returns_technical_design.md)
-- [Editable draw.io ER diagram](docs/warehouse_returns_erd_v2_1.drawio) - three tabs in one file
+- [Editable draw.io ER diagram](docs/warehouse_returns_erd_v2_1.drawio) - five tabs in one file (04 and 05 added for the final project)
 - [Warehouse workflow SVG](docs/warehouse_returns_erd_v2_1_workflow.svg)
 - [Users and reference data SVG](docs/warehouse_returns_erd_v2_1_support.svg)
 - [Audit history and build stamp SVG](docs/warehouse_returns_erd_v2_1_history.svg)
 - [ER diagram explanation and attribute dictionary](docs/warehouse_returns_erd_v2_1.md)
 - [Audit trail design (history tables, grid view, search procedure)](docs/audit_trail_design.md)
+- [Testing Plan (final project)](docs/warehouse_returns_testing_plan.md)
+- [Traceability Matrix: FR → implementation → tests](docs/traceability_matrix.md)
+- [Metadata, region and app service SVG (ERD tab 04)](docs/warehouse_returns_erd_v2_1_metadata.svg)
+- [Data warehouse and reporting SVG (ERD tab 05)](docs/warehouse_returns_erd_v2_1_warehouse.svg)
 - [Scaled performance testing and results](database/06_performance/README.md)
 - [Midterm readiness checklist](planning/warehouse_returns_midterm_readiness_checklist.md)
 - [Midterm feedback: resolution, evidence and answers to the professor's questions](docs/midterm_feedback_resolution.md)
 - [Build Script Demo Video](https://youtu.be/ivnjOL8iWFI)
 
 Present tab 01 (Warehouse workflow) first; tab 02 contains users, roles, audit, reference values and attribute examples. Both tabs belong to the same system. `NULL` means a field may be empty until applicable; it is not an unfinished placeholder.
+
+## Final project: application and data warehouse
+
+- **Part 1, ODS → App Service → GUI:** [`app/`](app/README.md) (FastAPI + metadata-driven GUI: dashboard, paged drill-down, audit trail screen).
+- **Part 2, Data warehouse and reporting:** [`warehouse/`](warehouse/README.md). This is a columnar DuckDB warehouse loaded intraday from the ODS by a watermark sweep on the history tables' `ValidFrom`. It feeds a reporting database, and simulated Power BI queries (PB-01 … PB-10) report quarterly revenue and profit by region. The live demo script is in that README.
+- **Demo volume:** [`database/07_demo_data/010_load_demo_volume.sql`](database/07_demo_data/010_load_demo_volume.sql) loads 6,000 returns / ~13,000 units across 8 quarters and 5 regions. Run it after the build, because it is not in the manifest.
+- **Region:** `ReturnHeader.RegionID` (ReferenceValue domain `Region`) is captured on the intake screen through the `WorkflowActionField` metadata. It is written by `sp_register_return_with_region`; the original two-argument `sp_register_return` still works and records no region.
+- **Read-only ETL login:** `wr_etl` (role `wr_role_etl`) has SELECT on base and history tables only. The build unlocks it with the other demo logins.
+- **Tests:** `tests/app_api_tests.py <TARGET_DB>` (API-01 … API-07) and `tests/warehouse_tests.py <TARGET_DB>` (WH-01 … WH-10), in addition to the existing three suites; see the [Testing Plan](docs/warehouse_returns_testing_plan.md).
 
 ## Earlier requirements and feedback
 
@@ -100,14 +113,14 @@ The build executes SQL files strictly in the order listed in [`database/manifest
 - To rerun the build, **supply a new target database name** (e.g. `warehouse_returns_test02`). If an intentional replacement of an existing schema is required, drop it manually first in MySQL (`DROP DATABASE <TARGET_DB>;`) prior to rerunning the script.
 
 ## Initial / Sample Data
-- Reference data seeds all 50 operational domain codes and warehouse locations.
+- Reference data seeds all 55 operational domain codes (including the 5 `Region` codes) and warehouse locations.
 - Sample data populates realistic items across key operational scenarios: intake receiving, pending inspections, direct restocking paths, repairs, supplier vendor claims, and disposals.
 - Initial validation verifies baseline item relationships (e.g. orphaned return lines, missing serial numbers on serial-tracked products).
 
 ## Verification Steps
 After completion, the build script verifies that all 15 base tables exist:
 - **Object Verification**: Confirms exactly 15 base tables, 2 views, foreign keys, indexes, 10 stored procedures, and 2 movement triggers via queries on `information_schema`.
-- **Seed Record Counts**: Validates expected row counts (Users: 6, Roles: 5, ReferenceValues: 50, Vendors: 3, Products: 5, Locations: 7, Headers: 5, Items: 7, SalesSummary: 5).
+- **Seed Record Counts**: Validates expected row counts (Users: 6, Roles: 5, ReferenceValues: 55, Vendors: 3, Products: 5, Locations: 7, Headers: 5, Items: 7, SalesSummary: 5).
 - **Smoke Tests**: Executes test queries verifying view calculations (e.g. `vw_item_recovery`), status aggregations, and business report queries (RQ-01 through RQ-05). All query results are captured in the build log for inspection.
 
 ## Safety and Failure Handling

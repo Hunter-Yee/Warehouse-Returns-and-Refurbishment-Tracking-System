@@ -2,6 +2,10 @@
 // All indicator options, workflow transitions, and form validations are loaded
 // dynamically from the ODS via the Application Service.
 
+// REGISTER_RETURN metadata fields that belong to the return header (one per return);
+// every other REGISTER_RETURN field repeats per item line.
+const INTAKE_HEADER_FIELDS = ["external_ref", "region"];
+
 const state = {
   actingUser: null,
   users: [],
@@ -428,7 +432,7 @@ function renderDynamicIntakeForm() {
 
   submitBtn.disabled = false;
   badge.textContent = `${state.intakeMeta.fields.length} metadata fields loaded (${state.intakeMeta.transition.ProcedureName})`;
-  const headerFields = state.intakeMeta.fields.filter((f) => f.FieldName === "external_ref");
+  const headerFields = state.intakeMeta.fields.filter((f) => INTAKE_HEADER_FIELDS.includes(f.FieldName));
   headerBox.innerHTML = headerFields.map((f) => renderFieldControl(f, `intake-${f.FieldName}`)).join("");
   linesBox.innerHTML = "";
   state.intakeLinesCount = 0;
@@ -436,7 +440,7 @@ function renderDynamicIntakeForm() {
 }
 
 function addIntakeLine() {
-  const lineFields = state.intakeMeta.fields.filter((f) => f.FieldName !== "external_ref");
+  const lineFields = state.intakeMeta.fields.filter((f) => !INTAKE_HEADER_FIELDS.includes(f.FieldName));
   if (lineFields.length === 0) return;
   state.intakeLinesCount += 1;
   const idx = state.intakeLinesCount;
@@ -459,8 +463,8 @@ function addIntakeLine() {
 
 async function submitIntakeForm(e) {
   e.preventDefault();
-  const headerFields = state.intakeMeta.fields.filter((f) => f.FieldName === "external_ref");
-  const lineFields = state.intakeMeta.fields.filter((f) => f.FieldName !== "external_ref");
+  const headerFields = state.intakeMeta.fields.filter((f) => INTAKE_HEADER_FIELDS.includes(f.FieldName));
+  const lineFields = state.intakeMeta.fields.filter((f) => !INTAKE_HEADER_FIELDS.includes(f.FieldName));
 
   const headerRes = validateAndCollectFields($("#intake-header-fields"), headerFields);
   let allValid = headerRes.valid;
@@ -478,7 +482,7 @@ async function submitIntakeForm(e) {
     body: JSON.stringify({
       entityName: "ReturnItem",
       actionCode: "REGISTER_RETURN",
-      fields: { external_ref: headerRes.fields.external_ref, items },
+      fields: { external_ref: headerRes.fields.external_ref, region: headerRes.fields.region, items },
     }),
   });
   const newId = data.resultSets?.[0]?.[0]?.ReturnID || "";

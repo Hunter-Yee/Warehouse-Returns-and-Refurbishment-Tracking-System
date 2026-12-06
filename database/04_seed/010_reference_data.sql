@@ -57,7 +57,12 @@ INSERT INTO ReferenceValue (Domain, Code, Description, DisplayOrder) VALUES
  ('MovementType', 'Relocate', 'Move between operational locations', 1),
  ('MovementType', 'Restock', 'Final restock movement', 2),
  ('MovementType', 'Liquidate', 'Final liquidation movement', 3),
- ('MovementType', 'Dispose', 'Final disposal movement', 4);
+ ('MovementType', 'Dispose', 'Final disposal movement', 4),
+ ('Region', 'Northeast', 'Northeast sales region', 1),
+ ('Region', 'Southeast', 'Southeast sales region', 2),
+ ('Region', 'Midwest', 'Midwest sales region', 3),
+ ('Region', 'Southwest', 'Southwest sales region', 4),
+ ('Region', 'West', 'West sales region', 5);
 
 -- ---------------------------------------------------------------------------
 -- Seed WorkflowTransition metadata (39 transitions: 29 ReturnItem, 4 WorkOrder, 6 VendorClaim)
@@ -157,6 +162,7 @@ INSERT INTO WorkflowActionField
  (EntityName, ActionCode, FieldName, FieldLabel, FieldType, IndicatorDomain, FilterCode, DefaultValue, IsRequired, MinValue, MaxLength, DisplayOrder, HelpText)
 VALUES
  ('ReturnItem', 'REGISTER_RETURN', 'external_ref', 'External Return Reference', 'text', NULL, NULL, NULL, 1, NULL, 100, 1, 'Unique RMA or carrier reference'),
+ ('ReturnItem', 'REGISTER_RETURN', 'region', 'Origin Region', 'indicator', 'Region', NULL, NULL, 1, NULL, NULL, 2, 'Sales region the return came from (feeds warehouse region reporting)'),
  ('ReturnItem', 'REGISTER_RETURN', 'sku', 'Product SKU', 'product', NULL, 'ACTIVE', NULL, 1, NULL, 64, 2, 'Active product SKU'),
  ('ReturnItem', 'REGISTER_RETURN', 'serial', 'Serial Number', 'text', NULL, NULL, NULL, 0, NULL, 100, 3, 'Required when product is serial-tracked'),
  ('ReturnItem', 'REGISTER_RETURN', 'reason', 'Return Reason', 'indicator', 'ReturnReason', NULL, NULL, 1, NULL, NULL, 4, 'Reason from ReturnReason indicator domain'),
@@ -237,6 +243,7 @@ FROM (
  UNION ALL SELECT 'Receiving', 'VIEW', 'vw_monthly_return_rate', 'SELECT', NULL
  UNION ALL SELECT 'Receiving', 'VIEW', 'vw_turnaround_by_outcome', 'SELECT', NULL
  UNION ALL SELECT 'Receiving', 'PROCEDURE', 'sp_register_return', 'EXECUTE', NULL
+ UNION ALL SELECT 'Receiving', 'PROCEDURE', 'sp_register_return_with_region', 'EXECUTE', NULL
  UNION ALL SELECT 'Receiving', 'PROCEDURE', 'sp_register_single_return', 'EXECUTE', NULL
  UNION ALL SELECT 'Receiving', 'PROCEDURE', 'sp_move_item', 'EXECUTE', NULL
  UNION ALL SELECT 'Receiving', 'PROCEDURE', 'sp_get_indicator_metadata', 'EXECUTE', NULL

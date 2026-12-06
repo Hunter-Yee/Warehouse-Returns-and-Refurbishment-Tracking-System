@@ -78,9 +78,15 @@ CREATE TABLE ReturnHeader (
  ExternalReference VARCHAR(100) NOT NULL,
  ReceivedAt DATETIME(6) NOT NULL,
  ReceivingUserID INT UNSIGNED NOT NULL,
+ -- Sales region the return originated from (ReferenceValue domain 'Region'). Feeds the
+ -- warehouse region dimension (quarterly revenue/profit by region). NULL = not captured
+ -- (returns registered through the legacy two-argument sp_register_return).
+ RegionID INT UNSIGNED NULL,
  CONSTRAINT uq_return_external UNIQUE (ExternalReference),
  CONSTRAINT fk_return_receiver FOREIGN KEY (ReceivingUserID) REFERENCES AppUser(UserID) ON DELETE RESTRICT,
- INDEX ix_return_received (ReceivedAt, ReturnID)
+ CONSTRAINT fk_return_region FOREIGN KEY (RegionID) REFERENCES ReferenceValue(ReferenceValueID) ON DELETE RESTRICT,
+ INDEX ix_return_received (ReceivedAt, ReturnID),
+ INDEX ix_return_region (RegionID)
 ) ENGINE=InnoDB;
 
 CREATE TABLE UserRole (

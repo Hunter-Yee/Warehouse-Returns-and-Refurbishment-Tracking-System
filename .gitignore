@@ -10,3 +10,6 @@ config.env
 .build-work/
 logs/
 *.log
+
+# Python bytecode
+__pycache__/

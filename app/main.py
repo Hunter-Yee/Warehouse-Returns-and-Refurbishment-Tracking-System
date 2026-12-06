@@ -312,7 +312,10 @@ def execute_workflow_action(
                         "location": f.get("location") or "INT-01",
                     }
                 ]
-            res = db.call_proc("sp_register_return", (ext_ref, dumps_json(items)))
+            res = db.call_proc(
+                "sp_register_return_with_region",
+                (ext_ref, f.get("region") or None, dumps_json(items)),
+            )
         elif action in ("INITIAL_INSPECT_CONCLUSIVE", "INITIAL_INSPECT_INCONCLUSIVE"):
             res = db.call_proc(
                 "sp_record_initial_inspection",
