@@ -13,3 +13,6 @@ logs/
 
 # Python bytecode
 __pycache__/
+
+# Local credentials notes
+build/credentials.txt
