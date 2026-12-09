@@ -1,0 +1,56 @@
+# Warehouse tests on wr_rejtest03  (20261209T163935Z)
+# throw-away warehouse: wh_test_20261209T163935Z.duckdb, reporting: wh_test_rpt_20261209T163935Z.duckdb
+
+## WH-01  Initial load: every ODS unit and sales month lands in the columnar warehouse
+PASS  First sweep is INITIAL (no watermark yet)
+PASS  fact_return_item rows = ODS ReturnItem rows (38)
+PASS  fact_sales_monthly rows = ODS SalesSummary rows (7)
+PASS  Watermark recorded = sweep high watermark
+PASS  Every region code in the ODS has a region dimension member (+ Unassigned)
+
+## WH-02  Reconciliation with the ODS (independent oracle: vw_item_recovery)
+PASS  After initial load: revenue/cost/profit by region x quarter equal the ODS vw_item_recovery (1 region-quarters)
+PASS  Open units in warehouse = ODS open units (31)
+
+## WH-03  Intraday incremental sweep extracts ONLY the units changed since the watermark
+PASS  A sweep with no ODS changes extracts 0 units
+PASS  Sweep is INCREMENTAL and extracts exactly the 3 touched units
+PASS  New return is in the warehouse with its region (West) and status (AwaitingInspection)
+PASS  Completed unit was UPDATED in place (now complete, has a completion date)
+PASS  After incremental sweep: revenue/cost/profit by region x quarter equal the ODS vw_item_recovery (1 region-quarters)
+
+## WH-04  Idempotency: re-reading an overlapping window (lookback) creates no duplicates
+PASS  Lookback sweep re-read 40 units but row count and totals are unchanged
+PASS  No duplicate (ReturnID, LineNumber) in the fact
+
+## WH-05  A failed sweep does not move the watermark; the next sweep covers the window
+PASS  Sweep with a bad ODS credential fails
+PASS  Watermark unchanged after the failure
+PASS  Failure is logged in etl_batch with status FAILED
+PASS  Next good sweep picks up the change made before the failure
+
+## WH-06  Reporting database (simulated Power BI source) matches the warehouse
+PASS  Sum of rpt.quarterly_region_financials = warehouse totals
+PASS  rpt.data_freshness names the latest successful batch and its watermark
+PASS  Company quarterly roll-up equals the region detail
+PASS  All 10 simulated Power BI queries run against the reporting DB
+
+## WH-07  Columnar storage
+PASS  Every fact column (30) is stored in its own column segments
+PASS  Column segments are compressed (more than one compression scheme in use)
+
+## WH-08  The ETL login is read-only on the ODS
+PASS  wr_etl cannot INSERT into a base table
+PASS  wr_etl cannot UPDATE a history table
+PASS  wr_etl cannot EXECUTE a workflow procedure
+
+## WH-09  Region capture rules (metadata-driven intake field)
+PASS  Unknown region code is rejected
+PASS  Legacy two-argument intake still works and lands as region 'Unassigned'
+PASS  Intake screen region field comes from metadata (indicator, domain Region, required)
+
+## WH-10  Dimension change propagates on the next intraday sweep
+PASS  Sweep reloads dimensions only when their history changed
+PASS  …and skips them when nothing changed
+
+## Summary: 32 passed, 0 failed

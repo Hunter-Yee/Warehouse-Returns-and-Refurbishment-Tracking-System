@@ -1,0 +1,40 @@
+# Metadata, workflow-as-data & two-identity tests  reference=META-20261209163934  database=wr_rejtest03  commit=d38b7fe
+# MySQL 8.4.11  run at 2026-12-09 16:39:34 UTC
+
+## 1. Indicator/Value metadata (DisplayOrder & dynamic combo loading)
+PASS  ConditionGrade codes load in DisplayOrder A,B,C,D
+PASS  Receiving can load ReturnReason indicator metadata via sp_get_indicator_metadata
+PASS  Admin adds ReturnReason 'Cosmetic' with DisplayOrder 6
+PASS  New indicator row appears immediately in sp_get_indicator_metadata without code changes
+
+## 2. Workflow metadata & dynamic action fields (role-scoped)
+PASS  Inspector sees only initial inspection transitions in AwaitingInspection (2)
+PASS  Receiving does not see Inspector transitions in AwaitingInspection
+PASS  RoleEntitlement answers 'what can Inspector touch?' in one SELECT
+
+## 3. Two-identity App Service context & anti-spoofing (Principle 3A)
+PASS  Uncontextualized wr_app_service cannot register a return  -> ERROR 50003 (45003): Active Receiving login required
+PASS  Direct staff login cannot call sp_set_app_context  -> ERROR 1370 (42000): execute command denied to user 'wr_receiving01'@'localhost' for routine 'wr_rejtest03.sp_s
+PASS  Direct staff login setting @wr_on_behalf_of='wr_manager01' has it ignored on intake
+PASS  Spoof attempt still attributes change to wr_receiving01, not wr_manager01
+PASS  wr_app_service sets context for wr_receiving01 (UI) and registers return
+PASS  ReturnItemHistory records BOTH human (wr_receiving01), system (wr_app_service), and channel (UI)
+PASS  AuditLog records BOTH human (wr_receiving01), system (wr_app_service), and channel (UI)
+PASS  After sp_clear_app_context, wr_app_service is blocked again  -> ERROR 50003 (45003): Active Receiving login required
+PASS  Human entitlements bound the service account: wr_receiving01 via wr_app_service cannot approve disposition  -> ERROR 50003 (45003): Active Manager login required
+
+## 4. Data-driven WorkflowTransition enforcement & table-level guard trigger
+PASS  Inspector via wr_app_service records Initial Fail (grade C)
+PASS  Admin temporarily disables APPROVE_LIQUIDATE in WorkflowTransition
+PASS  Disabled transition is rejected by sp_approve_disposition  -> ERROR 50009 (45009): Workflow transition is disabled or not permitted
+PASS  Admin re-enables APPROVE_LIQUIDATE
+PASS  Re-enabled transition succeeds immediately
+PASS  Direct table UPDATE bypassing WorkflowTransition (ApprovedForLiquidation -> Restocked) is blocked by trigger  -> ERROR 50009 (45009): Status transition is not permitted by WorkflowTransition metadata
+
+## 5. Operational dashboard & paged drill-down grid
+PASS  Dashboard exposes financial KPIs to Manager only (1 vs 0)
+PASS  Paged open items grid returns page 1 (size 5)
+PASS  Oversized grid page (>200) is rejected  -> ERROR 50001 (45001): Page size must be between 1 and 200
+
+## Summary: 25 passed, 0 failed, 0 skipped
+Saved: /Users/rajdeepvilluri/Projects/Warehouse-Returns-and-Refurbishment-Tracking-System/tests/results/metadata_context_20261209T163934Z.txt
