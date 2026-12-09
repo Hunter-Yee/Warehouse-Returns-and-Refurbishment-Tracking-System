@@ -354,7 +354,7 @@ Receiving / Inspector / Technician / Manager / Administrator; controlled permiss
 | — | AuditReturnID | INT NULL (generated from RecordKey) |
 | — | AuditLineNumber | SMALLINT NULL (generated from RecordKey) |
 
-Append-only, written by trusted operations. RecordKey is a description, not a generic FK. AuditReturnID/AuditLineNumber are virtual generated columns that exist only to index per-item history lookups.
+Append-only, written by trusted operations. It holds two kinds of rows. Business actions such as `DISPOSITION_APPROVED` commit with their change. `REJECTED` rows record a failed attempt and are written after its rollback, so they survive it (TDD §6.3). RecordKey is a description, not a generic FK. AuditReturnID/AuditLineNumber are virtual generated columns that exist only to index per-item history lookups.
 
 ### ReferenceValue
 

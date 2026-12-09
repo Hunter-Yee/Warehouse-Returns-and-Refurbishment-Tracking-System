@@ -138,7 +138,7 @@ Do not store database passwords in AppUser or source files. Use client prompts/l
 
 > **Implemented audit design (final project):** every core table has a temporal history table written by triggers in the same transaction, with an append-only guard, a shared per-transaction ID, and a paged audit trail grid. See [audit_trail_design.md](audit_trail_design.md). `AuditLog` remains as the log of business actions; the history tables are the record of data versions.
 
-Public write procedures own the transaction boundary and are called without an existing caller transaction. Shared internal validation routines do not independently commit. Unexpected SQL errors exit through ROLLBACK followed by RESIGNAL; expected business rejections use SIGNAL with a useful message. Keep DDL/build actions separate from operational transactions.
+Public write procedures own the transaction boundary and are called without an existing caller transaction. Shared internal validation routines do not independently commit. Every error, expected or unexpected, exits through one handler: capture the diagnostics, ROLLBACK, write the rejected-attempt audit row (section 6.3), then RESIGNAL the original error unchanged. Expected business rejections use SIGNAL with a useful message. Keep DDL/build actions separate from operational transactions.
 
 For writes to existing items, acquire locks in this order where needed: authenticated account/role rows, relevant reference rows, Product, ReturnItem, then its work-order/claim/location rows in stable key order. Every routine uses the same ordering for shared resources. Reference/user deactivation uses matching locking checks and blocks when active work depends on the row. A deadlock or timeout rolls the procedure transaction back; the client can retry the complete operation after re-reading state.
 
@@ -155,7 +155,7 @@ Product locking is a deliberately coarse midterm solution for serial-intake race
 
 The ReturnItem audit trigger captures OLD/NEW values for location and other changed protected fields. Other protected writes use audit triggers or their designated procedure, with one documented owner for each audit event to prevent duplicates. AuditLog has no business-role direct write permission. Derive actor identity from the authenticated connection; if a transaction-label session variable is used, each public routine overwrites it before writing. Such variables never establish authorization. Triggers do not start or commit their own transaction; see [MySQL trigger syntax](https://dev.mysql.com/doc/refman/8.4/en/trigger-syntax.html).
 
-Audit all protected inserts/changes: items, inspections, repairs, movements, approvals, costs, claims, sales and identity/reference administration. OldValues is NULL on insert; NewValues is NULL only for an allowed disposable-record deletion. Do not expose audit JSON containing financial values to non-Managers; use a genuinely redacted view rather than granting AuditLog access and hiding columns in the client. Failed transactions leave no committed business-change audit rows; rejection messages are test evidence, not falsely committed audit events.
+Audit all protected inserts/changes: items, inspections, repairs, movements, approvals, costs, claims, sales and identity/reference administration. OldValues is NULL on insert; NewValues is NULL only for an allowed disposable-record deletion. Do not expose audit JSON containing financial values to non-Managers; use a genuinely redacted view rather than granting AuditLog access and hiding columns in the client. Failed transactions leave no committed business-change rows and no history versions. They do leave one `REJECTED` AuditLog row, written after the rollback (section 6.3), so failed attempts are evidence too.
 
 ### 6.2 Other write boundaries
 
@@ -172,7 +172,7 @@ Latest applicable inspection uses InspectedAt and InspectionID as a deterministi
 
 ### 6.2 Error and warning catalog (implemented)
 
-Every `SIGNAL` carries a class, so a calling application can decide how to react without parsing message text. Procedures roll back on any error (`EXIT HANDLER ... ROLLBACK; RESIGNAL`), so the class reaches the caller unchanged.
+Every `SIGNAL` carries a class, so a calling application can decide how to react without parsing message text. Procedures roll back on any error, log the rejection, then `RESIGNAL` (section 6.3), so the class reaches the caller unchanged.
 
 | SQLSTATE | MYSQL_ERRNO | Class | Severity | Meaning | Caller should |
 | --- | --- | --- | --- | --- | --- |
@@ -182,6 +182,41 @@ Every `SIGNAL` carries a class, so a calling application can decide how to react
 | `45009` | 50009 | CONFLICT | Error | Workflow state or business rule refuses the action (wrong status, stale source location, duplicate, reference in use) | Reload current state, then decide |
 | `45500` | 50500 | CRITICAL | Critical | Configuration or integrity failure: required workflow code missing or inactive; attempt to change append-only audit/history | Stop; alert an administrator; log the incident |
 | `01000` | 51000 | WARNING | Warning | Action succeeded but needs attention (partial settlement, Inconclusive result, Open order cancelled by a withdrawal) | Complete normally and show the notice |
+
+### 6.3 Rejected-attempt audit (implemented)
+
+Scorecard Principle 2 asks that the audit "records rejected attempts too, in a way that survives the rollback". Every controlled write procedure (19 of them in `030_procedures.sql` and `070_metadata_and_app_api.sql`) uses the same EXIT handler:
+
+```sql
+DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;                                   -- the business change and its history are gone
+  CALL sp_internal_log_rejection('sp_settle_claim', 'VendorClaim', <record key>, <attempted parameters>,
+                                 v_err_state, v_err_no, v_err_msg);   -- own transaction, committed
+  RESIGNAL;                                   -- caller still gets the original SQLSTATE / errno / message
+END;
+```
+
+`sp_internal_log_rejection` writes to the existing `AuditLog` table. No new table is added. It runs after the rollback in its own `START TRANSACTION … COMMIT`, so the row survives while the rejected change leaves nothing in the business or history tables.
+
+| AuditLog column | Value for a rejected attempt |
+| --- | --- |
+| `Action` | `REJECTED` |
+| `UserID`, `ActingSystemLogin`, `ChangeSource` | The acting staff member, the connecting MySQL account and the channel. Both identities are recorded, as for successful changes. |
+| `EntityName`, `RecordKey` | The entity and key the attempt targeted. ReturnID/LineNumber is included wherever known, so `AuditReturnID` finds the item's rejections with the same index as its other events. |
+| `OldValues` | `NULL` (nothing changed) |
+| `NewValues` | `{Procedure, SqlState, ErrorNumber, Message, Attempted: {the parameters}}` |
+| `TransactionID` | The logging transaction's own ID. No history row shares it. |
+
+Rules and limits:
+
+- Rejection rows are append-only like every AuditLog row: the existing guard triggers block `UPDATE` and `DELETE`, even for `root`.
+- Managers read them with their existing `SELECT` on `AuditLog`: `SELECT * FROM AuditLog WHERE Action='REJECTED'`.
+- `AuditLog.UserID` is required, so an attempt with no identifiable staff member is not logged. Examples: the setup account, or `wr_app_service` without `sp_set_app_context`. The caller still receives the error.
+- A call that MySQL refuses before the procedure runs (`ERROR 1370 execute command denied`) cannot be logged, because no handler runs. Through the application every call reaches the procedure, because `wr_app_service` holds `EXECUTE`. Role refusals there (`45003`) are therefore logged.
+- If writing the rejection row itself fails, the original error is still returned. Logging never replaces it.
+
+Evidence: `tests/audit_trail_tests.sh` section 9 makes a call fail on purpose (Receiving, through the application service, tries a Manager approval) and prints the surviving audit row. `tests/acceptance_tests.sh` AC-05 checks that the forced movement error leaves exactly one `REJECTED` row and no other change.
 
 MySQL's own errors keep their native codes: `1142/1143/1370` permission denied (the grant layer), `1451` referenced row (foreign key), `3819` check constraint, `1062` duplicate key.
 

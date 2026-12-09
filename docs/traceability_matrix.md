@@ -27,7 +27,7 @@ Results are in `tests/results/`.
 | FR-08 | Vendor claims | `VendorClaim`; `sp_submit_claim`, `sp_approve_claim`, `sp_settle_claim`, `sp_deny_claim`, `sp_cancel_claim` | AC-06 |
 | FR-09 | Search, financial restriction | `vw_open_items`; column-level `ReturnItem` grants; Manager-only financial views | AC-07, API-02 (redacted tiles), MT-08 |
 | FR-10 | Reports RQ-01 … RQ-05, monthly sales | `vw_open_items`, `sp_get_item_audit_trail`, `vw_monthly_return_rate`, `vw_item_recovery`, `vw_turnaround_by_outcome`; `sp_enter_monthly_sales` | AC-07, AC-08, AC-09 |
-| FR-11 | Permissions and audit | Grants (TDD §5); `AuditLog`; 17 history tables + capture triggers; append-only guards; `fn_audit_transaction_id` | AC-10, AT 2–7 |
+| FR-11 | Permissions and audit | Grants (TDD §5); `AuditLog`; 17 history tables + capture triggers; append-only guards; `fn_audit_transaction_id`; rejected attempts as `REJECTED` AuditLog rows via `sp_internal_log_rejection` | AC-10, AT 2–7, AT 9 |
 | FR-12 | Recovery values | Value columns on `ReturnItem` / `WorkOrder` / `VendorClaim`; `vw_item_recovery` | AC-09, WH-02 |
 | FR-13 | Inspection types and links | Composite FK `Inspection → WorkOrder`; latest-order checks | AC-02, AC-04 |
 | FR-14 | Authenticated actor, technician scope | Actor resolution in every procedure (`fn_audit_login`); assigned-technician checks | AC-03, MD 3 |

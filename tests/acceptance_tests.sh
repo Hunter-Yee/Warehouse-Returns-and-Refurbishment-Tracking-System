@@ -158,10 +158,13 @@ run wr_admin01 "Administrator adds location AC05-OLD and deactivates it (it hold
   "INSERT INTO Location (LocationCode, LocationName, LocationTypeID) SELECT 'AC05-OLD','Retired shelf',ReferenceValueID FROM ReferenceValue WHERE Domain='LocationType' AND Code='Storage';
    UPDATE Location SET IsActive=0 WHERE LocationCode='AC05-OLD'"
 deny wr_receiving01 "An inactive destination is rejected" "CALL sp_move_item($F, 1, $(loc INSP-01), $(loc AC05-OLD), 'Relocate', NULL)" "$VAL.*Inactive/incorrect movement type or destination"
-M0=$(q "SELECT CONCAT((SELECT COUNT(*) FROM InventoryMovement),'/',(SELECT COUNT(*) FROM AuditLog),'/',(SELECT COUNT(*) FROM ReturnItemHistory),'/',(SELECT CurrentLocationID FROM ReturnItem WHERE ReturnID=$F))")
+M0=$(q "SELECT CONCAT((SELECT COUNT(*) FROM InventoryMovement),'/',(SELECT COUNT(*) FROM AuditLog WHERE Action<>'REJECTED'),'/',(SELECT COUNT(*) FROM ReturnItemHistory),'/',(SELECT CurrentLocationID FROM ReturnItem WHERE ReturnID=$F))")
+J0=$(q "SELECT COUNT(*) FROM AuditLog WHERE Action='REJECTED' AND AuditReturnID=$F")
 deny wr_receiving01 "Forced error: Restock move of an unapproved item fails inside the trigger" "CALL sp_move_item($F, 1, $(loc INSP-01), $(loc SALE-01), 'Restock', NULL)" "$CONF.*mismatch"
-M1=$(q "SELECT CONCAT((SELECT COUNT(*) FROM InventoryMovement),'/',(SELECT COUNT(*) FROM AuditLog),'/',(SELECT COUNT(*) FROM ReturnItemHistory),'/',(SELECT CurrentLocationID FROM ReturnItem WHERE ReturnID=$F))")
-[ "$M0" = "$M1" ] && ok "Forced error rolled back movement, audit, history and location ($M0 = $M1)" || bad "Forced error rollback" "$M0 -> $M1"
+M1=$(q "SELECT CONCAT((SELECT COUNT(*) FROM InventoryMovement),'/',(SELECT COUNT(*) FROM AuditLog WHERE Action<>'REJECTED'),'/',(SELECT COUNT(*) FROM ReturnItemHistory),'/',(SELECT CurrentLocationID FROM ReturnItem WHERE ReturnID=$F))")
+J1=$(q "SELECT COUNT(*) FROM AuditLog WHERE Action='REJECTED' AND AuditReturnID=$F")
+[ "$M0" = "$M1" ] && ok "Forced error rolled back movement, business audit, history and location ($M0 = $M1)" || bad "Forced error rollback" "$M0 -> $M1"
+[ "$J1" = "$((J0 + 1))" ] && ok "Forced error left exactly one REJECTED audit row that survived the rollback ($J0 -> $J1)" || bad "Rejected-attempt audit" "$J0 -> $J1"
 
 echo "      killed transaction: session 1 runs sp_move_item; session 2 holds a lock that pauses it"
 echo "      after the movement, item update and history are written but before the audit row and COMMIT"

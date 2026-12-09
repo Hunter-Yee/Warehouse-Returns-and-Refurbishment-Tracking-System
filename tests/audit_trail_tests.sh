@@ -140,4 +140,37 @@ run wr_admin01 "Administrator removes and re-adds a role assignment" \
 check "Role removal and re-grant are both in the history" \
   "SELECT SUM(EventType='Deleted')>=1 AND SUM(EventType='Created')>=2 FROM vw_master_data_change_history WHERE Entity='UserRole' AND EntityKey LIKE '$TECH/%'"
 
+step "9. Rejected attempts are audited and survive the rollback (Principle 2)"
+# The rejected 50 settlement in step 1 left no business change and no history (step 4), but
+# the AuditLog row written by the EXIT handler AFTER its ROLLBACK is still there.
+check "The rejected 50 settlement has exactly one REJECTED AuditLog row" \
+  "SELECT COUNT(*)=1 FROM AuditLog WHERE Action='REJECTED' AND EntityName='VendorClaim' AND JSON_EXTRACT(RecordKey,'$.ClaimID')=$CLAIM"
+check "It records who (Manager), what (procedure, attempted 50.00) and why (SQLSTATE 45xxx and message)" \
+  "SELECT COUNT(*)=1 FROM AuditLog a JOIN AppUser u ON u.UserID=a.UserID WHERE a.Action='REJECTED' AND JSON_EXTRACT(a.RecordKey,'$.ClaimID')=$CLAIM AND u.LoginIdentifier='wr_manager01' AND a.AuditReturnID=$RID AND a.AuditLineNumber=1 AND JSON_UNQUOTE(JSON_EXTRACT(a.NewValues,'$.Procedure'))='sp_settle_claim' AND JSON_EXTRACT(a.NewValues,'$.Attempted.Amount')=50.00 AND JSON_UNQUOTE(JSON_EXTRACT(a.NewValues,'$.Message')) LIKE '%cannot exceed%' AND JSON_UNQUOTE(JSON_EXTRACT(a.NewValues,'$.SqlState')) LIKE '45%' AND a.OldValues IS NULL"
+check "The rejection row is not part of any business transaction (no history row shares its TransactionID)" \
+  "SELECT COUNT(*)=0 FROM AuditLog a WHERE a.Action='REJECTED' AND JSON_EXTRACT(a.RecordKey,'$.ClaimID')=$CLAIM AND EXISTS (SELECT 1 FROM VendorClaimHistory h WHERE h.TransactionID=a.TransactionID)"
+check "The failed intake from step 7 (unknown SKU on line 2) was logged against its reference" \
+  "SELECT COUNT(*)=1 FROM AuditLog a JOIN AppUser u ON u.UserID=a.UserID WHERE a.Action='REJECTED' AND a.EntityName='ReturnHeader' AND JSON_UNQUOTE(JSON_EXTRACT(a.RecordKey,'$.ExternalReference'))='$REF-BAD' AND u.LoginIdentifier='wr_receiving01'"
+check "...and its rolled-back return header does not exist" \
+  "SELECT COUNT(*)=0 FROM ReturnHeader WHERE ExternalReference='$REF-BAD'"
+
+# Make an operation fail on purpose and show the audit row.
+R0=$(as admin "SELECT COUNT(*) FROM AuditLog WHERE Action='REJECTED'")
+S0=$(as admin "SELECT CONCAT(ItemStatusID,'/',(SELECT COUNT(*) FROM ReturnItemHistory WHERE ReturnID=$RID AND LineNumber=2)) FROM ReturnItem WHERE ReturnID=$RID AND LineNumber=2")
+deny wr_app_service "Via the app, Receiving (wr_receiving01) tries to approve a disposition (needs Manager)" \
+  "CALL sp_set_app_context('wr_receiving01', 'UI'); CALL sp_approve_disposition($RID, 2, 'Restock', 999.00)" "45003|5000[39]"
+R1=$(as admin "SELECT COUNT(*) FROM AuditLog WHERE Action='REJECTED'")
+S1=$(as admin "SELECT CONCAT(ItemStatusID,'/',(SELECT COUNT(*) FROM ReturnItemHistory WHERE ReturnID=$RID AND LineNumber=2)) FROM ReturnItem WHERE ReturnID=$RID AND LineNumber=2")
+[ "$R1" = "$((R0 + 1))" ] && ok "Exactly one REJECTED row was added ($R0 -> $R1)" || bad "Rejection row count" "$R0 -> $R1"
+[ "$S0" = "$S1" ] && ok "The unit's status and history are unchanged ($S0 = $S1)" || bad "Rejected change leaked" "$S0 -> $S1"
+check "It records both identities: human wr_receiving01, system wr_app_service, channel UI" \
+  "SELECT COUNT(*)=1 FROM AuditLog a JOIN AppUser u ON u.UserID=a.UserID WHERE a.Action='REJECTED' AND a.AuditReturnID=$RID AND a.AuditLineNumber=2 AND u.LoginIdentifier='wr_receiving01' AND a.ActingSystemLogin='wr_app_service' AND a.ChangeSource='UI' AND JSON_UNQUOTE(JSON_EXTRACT(a.NewValues,'$.Procedure'))='sp_approve_disposition'"
+echo "      the audit row for that deliberate failure:"
+as admin "SELECT CONCAT('AuditID ', a.AuditID, ' | ', a.RecordedAt, ' | ', u.LoginIdentifier, ' via ', a.ActingSystemLogin, ' (', a.ChangeSource, ') | ', a.Action, ' ', a.EntityName, ' ', a.RecordKey, ' | ', a.NewValues) FROM AuditLog a JOIN AppUser u ON u.UserID=a.UserID WHERE a.AuditID=(SELECT MAX(AuditID) FROM AuditLog WHERE Action='REJECTED')" | sed 's/^/        /'
+
+deny admin "REJECTED rows are append-only: UPDATE blocked" "UPDATE AuditLog SET Action='X' WHERE Action='REJECTED' LIMIT 1" "append-only"
+deny admin "REJECTED rows are append-only: DELETE blocked" "DELETE FROM AuditLog WHERE Action='REJECTED' LIMIT 1" "append-only"
+[ "$(as wr_manager01 "SELECT COUNT(*)>0 FROM AuditLog WHERE Action='REJECTED' AND AuditReturnID=$RID")" = 1 ] \
+  && ok "Manager login reads this return's rejected attempts" || bad "Manager read of rejections"
+
 finish

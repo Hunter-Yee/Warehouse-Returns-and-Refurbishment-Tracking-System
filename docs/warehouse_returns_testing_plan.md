@@ -24,7 +24,7 @@ All automated suites print `PASS` / `FAIL` per check, end with a summary line, a
 | Suite | File | Level | Checks | Oracle (what "correct" is compared against) |
 | --- | --- | --- | --- | --- |
 | Acceptance | `tests/acceptance_tests.sh` | Database integration (as role logins) | 123 (AC-01 … AC-11) | FRD worked examples (e.g. 10/200 = 5%, $60 + $5 − $15 = $50) and expected rejections |
-| Audit trail | `tests/audit_trail_tests.sh` | Database integration | 54 | History rows, transaction IDs and grid rows expected for a scripted workflow |
+| Audit trail | `tests/audit_trail_tests.sh` | Database integration | 66 | History rows, transaction IDs and grid rows expected for a scripted workflow; rejected attempts audited after rollback |
 | Metadata and context | `tests/metadata_and_context_tests.sh` | Database integration | 25 | Metadata rows and two-identity attribution |
 | **App service API** | `tests/app_api_tests.py` | System (HTTP, as the GUI calls it) | 26 (API-01 … API-07) | Direct ODS queries by the setup account |
 | **Warehouse** | `tests/warehouse_tests.py` | Integration (ODS → warehouse → reporting) | 32 (WH-01 … WH-10) | ODS view `vw_item_recovery`. It is independent of the ETL SQL, so the reconciliation is a real cross-check |
@@ -76,10 +76,11 @@ All data is fictional.
 | --- | --- | --- |
 | AC-01 Intake | Multi-unit intake; duplicate / unknown / missing-serial rejections; **concurrent intake of the same serial: exactly one succeeds**; direct INSERT denied | FR-01, FR-02 |
 | AC-02 … AC-04 | Inspection types, approvals, repair orders, restock eligibility | FR-03 … FR-06, FR-13, FR-14 |
-| AC-05 | Movement trigger, stale source, forced error and killed-transaction rollback | FR-07, FR-11 |
+| AC-05 | Movement trigger, stale source, forced error and killed-transaction rollback; the forced error leaves exactly one `REJECTED` audit row | FR-07, FR-11 |
 | AC-06 … AC-09 | Claims, search, RQ-01 … RQ-05 with the FRD's worked numbers | FR-08 … FR-10, FR-12 |
 | AC-10, AC-11 | Administration, audit capture, reference-value guards | FR-11, FR-15 |
 | Audit trail 1–8 | History capture, shared transaction ID, grid view, paged search with redaction, append-only, rollback leaves no history, admin changes audited | FR-11, FR-20 |
+| Audit trail 9 | Rejected attempts: a deliberate failure leaves exactly one append-only `REJECTED` AuditLog row (who, procedure, attempted values, SQLSTATE/message, both identities) and no business or history change | FR-11 |
 | Metadata 1–5 | Indicator metadata order and live additions; role-scoped workflow metadata; two identities and anti-spoofing; disabled transition rejected; direct bypass blocked by trigger; dashboard and paged grid procedures | FR-16 … FR-19, FR-21 |
 
 ### 6.2 App service API suite (`tests/app_api_tests.py`)
@@ -166,8 +167,8 @@ warehouse/.venv/bin/python tests/app_api_tests.py <db>
 
 | Suite | Fresh build | With demo volume |
 | --- | --- | --- |
-| Acceptance | 122 passed, 0 failed, 1 skipped (version stamp: skipped only when the schema is not built by `build_database.sh`) | — |
-| Audit trail | 54 passed, 0 failed | — |
+| Acceptance | 123 passed, 0 failed, 1 skipped (version stamp: skipped only when the schema is not built by `build_database.sh`) | — |
+| Audit trail | 66 passed, 0 failed | — |
 | Metadata and context | 25 passed, 0 failed | — |
 | App service API | 26 passed, 0 failed | 26 passed, 0 failed |
 | Warehouse | 32 passed, 0 failed | 32 passed, 0 failed |

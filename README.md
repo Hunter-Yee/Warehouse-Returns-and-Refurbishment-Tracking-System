@@ -15,7 +15,7 @@ Current design: **FRD 3.0, ERD (tabs 01–05) and Technical Design 2.0**, final 
 - [Users and reference data SVG](docs/warehouse_returns_erd_v2_1_support.svg)
 - [Audit history and build stamp SVG](docs/warehouse_returns_erd_v2_1_history.svg)
 - [ER diagram explanation and attribute dictionary](docs/warehouse_returns_erd_v2_1.md)
-- [Audit trail design (history tables, grid view, search procedure)](docs/audit_trail_design.md)
+- [Audit trail design (history tables, grid view, search procedure, rejected attempts)](docs/audit_trail_design.md)
 - [Testing Plan (final project)](docs/warehouse_returns_testing_plan.md)
 - [Traceability Matrix: FR → implementation → tests](docs/traceability_matrix.md)
 - [Metadata, region and app service SVG (ERD tab 04)](docs/warehouse_returns_erd_v2_1_metadata.svg)
@@ -147,4 +147,4 @@ bash tests/acceptance_tests.sh warehouse_returns_test01   # FRD AC-01..AC-11 + s
 bash tests/audit_trail_tests.sh warehouse_returns_test01  # history tables and audit trail grid
 ```
 
-The acceptance suite runs every acceptance criterion as the real role logins through the procedures, including a concurrent duplicate-serial race and the killed-transaction demo. The audit suite checks history capture, transaction grouping, the audit grid, paging, redaction, permission denials, append-only guards, rollback and audited admin changes. Output is saved to `tests/results/`; the latest committed run is 123/123 and 54/54 on MySQL 8.4.11. Errors use the classes in [TDD §6.2](docs/warehouse_returns_technical_design.md).
+The acceptance suite runs every acceptance criterion as the real role logins through the procedures, including a concurrent duplicate-serial race and the killed-transaction demo. The audit suite checks history capture, transaction grouping, the audit grid, paging, redaction, permission denials, append-only guards, rollback, audited admin changes, and rejected attempts. Each failed procedure call leaves one append-only `REJECTED` AuditLog row that survives the rollback; see [TDD §6.3](docs/warehouse_returns_technical_design.md). Output is saved to `tests/results/`; the latest committed run is 123 passed (1 skipped) and 66/66 on MySQL 8.4.11. Errors use the classes in [TDD §6.2](docs/warehouse_returns_technical_design.md).

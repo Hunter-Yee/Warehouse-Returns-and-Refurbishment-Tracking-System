@@ -127,6 +127,49 @@ BEGIN
 END$$
 
 -- ---------------------------------------------------------------------------
+-- Rejected-attempt audit (Scorecard Principle 2: "records rejected attempts too, in a way
+-- that survives the rollback").
+-- Every controlled business procedure's EXIT handler captures the error, ROLLs BACK the
+-- business change, then calls this procedure, then RESIGNALs the original error unchanged.
+-- Because this runs AFTER the rollback, in its own committed transaction, the AuditLog row
+-- survives while the rejected change leaves no trace in the business tables or history.
+--   Action     = 'REJECTED'
+--   EntityName = the entity the attempt targeted; RecordKey = its key (ReturnID/LineNumber
+--                where known, so the row is found by the same index as the item's other events)
+--   OldValues  = NULL (nothing changed)
+--   NewValues  = {Procedure, SqlState, ErrorNumber, Message, Attempted: {the parameters}}
+-- AuditLog.UserID is required, so an attempt with no identifiable staff member (the setup
+-- account, or wr_app_service without on-behalf-of context) is not logged; the caller still
+-- receives the error. A failure to log never replaces the original error.
+DROP PROCEDURE IF EXISTS sp_internal_log_rejection$$
+CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_internal_log_rejection(
+ IN p_procedure VARCHAR(64),
+ IN p_entity VARCHAR(64),
+ IN p_record_key JSON,
+ IN p_attempted JSON,
+ IN p_sqlstate CHAR(5),
+ IN p_errno INT,
+ IN p_message TEXT
+)
+SQL SECURITY DEFINER
+MODIFIES SQL DATA
+BEGIN
+ DECLARE v_user_id INT UNSIGNED DEFAULT NULL;
+ DECLARE CONTINUE HANDLER FOR SQLEXCEPTION ROLLBACK;
+
+ SET v_user_id = fn_audit_user_id();
+ IF v_user_id IS NOT NULL THEN
+  START TRANSACTION;
+  INSERT INTO AuditLog(UserID, RecordedAt, Action, EntityName, RecordKey, OldValues, NewValues, TransactionID)
+  VALUES (v_user_id, UTC_TIMESTAMP(6), 'REJECTED', p_entity, COALESCE(p_record_key, JSON_OBJECT()), NULL,
+   JSON_OBJECT('Procedure', p_procedure, 'SqlState', p_sqlstate, 'ErrorNumber', p_errno,
+               'Message', p_message, 'Attempted', p_attempted),
+   fn_audit_transaction_id());
+  COMMIT;
+ END IF;
+END$$
+
+-- ---------------------------------------------------------------------------
 -- Return Intake
 
 -- sp_register_return_with_region: full intake. p_region_code is the ReferenceValue 'Region'
@@ -156,7 +199,18 @@ BEGIN
  DECLARE v_location_id INT UNSIGNED;
  DECLARE v_open_serial_count INT DEFAULT 0;
  DECLARE v_tx VARCHAR(64);
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_register_return_with_region', 'ReturnHeader',
+   JSON_OBJECT('ExternalReference',p_external_ref),
+   JSON_OBJECT('ExternalReference',p_external_ref,'Region',p_region_code,'Items',p_items),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
 
  SET p_external_ref = TRIM(p_external_ref);
  START TRANSACTION;
@@ -322,7 +376,18 @@ BEGIN
  DECLARE v_next_status INT UNSIGNED DEFAULT NULL;
  DECLARE v_inspection_id INT UNSIGNED DEFAULT NULL;
  DECLARE v_tx VARCHAR(64);
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_record_initial_inspection', 'Inspection',
+   JSON_OBJECT('ReturnID',p_return_id,'LineNumber',p_line_number),
+   JSON_OBJECT('Grade',p_grade_code,'Result',p_result_code,'Notes',p_notes),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
  START TRANSACTION;
 
  CALL sp_internal_resolve_actor('Inspector', v_actor);
@@ -393,7 +458,18 @@ BEGIN
  DECLARE v_inspection_order INT UNSIGNED DEFAULT NULL;
  DECLARE v_latest_order INT UNSIGNED DEFAULT NULL;
  DECLARE v_tx VARCHAR(64);
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_approve_disposition', 'ReturnItem',
+   JSON_OBJECT('ReturnID',p_return_id,'LineNumber',p_line_number),
+   JSON_OBJECT('Outcome',p_outcome,'Amount',p_amount),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
  START TRANSACTION;
 
  CALL sp_internal_resolve_actor('Manager', v_actor);
@@ -475,7 +551,18 @@ BEGIN
  DECLARE v_open INT DEFAULT 0;
  DECLARE v_next INT UNSIGNED;
  DECLARE v_status_id INT UNSIGNED;
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_assign_repair', 'WorkOrder',
+   JSON_OBJECT('ReturnID',p_return_id,'LineNumber',p_line),
+   JSON_OBJECT('TechnicianUserID',p_technician_id),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
  START TRANSACTION;
 
  CALL sp_internal_resolve_actor('Manager', v_actor);
@@ -509,7 +596,18 @@ BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_state_id INT UNSIGNED DEFAULT NULL; DECLARE v_state VARCHAR(32) DEFAULT NULL;
  DECLARE v_order_state_id INT UNSIGNED DEFAULT NULL; DECLARE v_order_state VARCHAR(32) DEFAULT NULL; DECLARE v_owner INT UNSIGNED DEFAULT NULL;
  DECLARE v_wstatus INT UNSIGNED; DECLARE v_istatus INT UNSIGNED;
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_start_repair', 'WorkOrder',
+   JSON_OBJECT('ReturnID',p_return_id,'LineNumber',p_line,'WorkOrderNumber',p_order),
+   JSON_OBJECT('WorkOrderNumber',p_order),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
  START TRANSACTION;
 
  CALL sp_internal_resolve_actor('Technician', v_actor);
@@ -542,7 +640,18 @@ BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_state_id INT UNSIGNED DEFAULT NULL; DECLARE v_state VARCHAR(32) DEFAULT NULL;
  DECLARE v_order_state_id INT UNSIGNED DEFAULT NULL; DECLARE v_order_state VARCHAR(32) DEFAULT NULL; DECLARE v_owner INT UNSIGNED DEFAULT NULL;
  DECLARE v_wstatus INT UNSIGNED; DECLARE v_istatus INT UNSIGNED;
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_complete_repair', 'WorkOrder',
+   JSON_OBJECT('ReturnID',p_return_id,'LineNumber',p_line,'WorkOrderNumber',p_order),
+   JSON_OBJECT('WorkOrderNumber',p_order,'Details',p_details,'Labor',p_labor,'Parts',p_parts),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
  IF p_labor IS NULL OR p_parts IS NULL OR p_labor<0 OR p_parts<0 THEN SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='Costs must be nonnegative'; END IF;
  START TRANSACTION;
 
@@ -579,7 +688,18 @@ BEGIN
  DECLARE v_grade_id INT UNSIGNED DEFAULT NULL; DECLARE v_result_id INT UNSIGNED DEFAULT NULL;
  DECLARE v_type_id INT UNSIGNED DEFAULT NULL; DECLARE v_next INT UNSIGNED DEFAULT NULL;
  DECLARE v_inspection INT UNSIGNED;
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_record_postrepair_inspection', 'Inspection',
+   JSON_OBJECT('ReturnID',p_return_id,'LineNumber',p_line),
+   JSON_OBJECT('WorkOrderNumber',p_order,'Grade',p_grade,'Result',p_result,'Notes',p_notes),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
  START TRANSACTION;
 
  CALL sp_internal_resolve_actor('Inspector', v_actor);
@@ -637,7 +757,18 @@ BEGIN
  DECLARE v_type_id INT UNSIGNED DEFAULT NULL;
  DECLARE v_next INT UNSIGNED DEFAULT NULL;
  DECLARE v_inspection INT UNSIGNED;
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_record_final_inspection', 'Inspection',
+   JSON_OBJECT('ReturnID',p_return_id,'LineNumber',p_line),
+   JSON_OBJECT('Grade',p_grade,'Result',p_result,'Notes',p_notes),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
 
  START TRANSACTION;
 
@@ -705,7 +836,18 @@ SQL SECURITY DEFINER
 BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_movement_id BIGINT UNSIGNED;
  DECLARE v_current INT UNSIGNED DEFAULT NULL; DECLARE v_move_type INT UNSIGNED DEFAULT NULL;
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_move_item', 'ReturnItem',
+   JSON_OBJECT('ReturnID',p_return_id,'LineNumber',p_line),
+   JSON_OBJECT('SourceLocationID',p_source,'DestinationLocationID',p_destination,'MovementType',p_type,'Notes',p_notes),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
  START TRANSACTION;
 
  CALL sp_internal_resolve_actor('Receiving', v_actor);
@@ -732,7 +874,18 @@ SQL SECURITY DEFINER
 BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_completed DATETIME(6);
  DECLARE v_vendor INT UNSIGNED; DECLARE v_status INT UNSIGNED;
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_submit_claim', 'VendorClaim',
+   JSON_OBJECT('ReturnID',p_return_id,'LineNumber',p_line),
+   JSON_OBJECT('RequestedAmount',p_requested,'VendorReference',p_reference),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
  IF p_requested IS NULL OR p_requested<=0 THEN SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='Claim amount must be positive'; END IF;
  START TRANSACTION;
 
@@ -760,7 +913,18 @@ CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_approve_claim(IN p_claim_id I
 SQL SECURITY DEFINER
 BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_old_id INT UNSIGNED DEFAULT NULL; DECLARE v_old VARCHAR(32) DEFAULT NULL; DECLARE v_new INT UNSIGNED;
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_approve_claim', 'VendorClaim',
+   JSON_OBJECT('ClaimID',p_claim_id,'ReturnID',(SELECT ReturnID FROM VendorClaim WHERE ClaimID=p_claim_id),'LineNumber',(SELECT LineNumber FROM VendorClaim WHERE ClaimID=p_claim_id)),
+   JSON_OBJECT(),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
  START TRANSACTION;
 
  CALL sp_internal_resolve_actor('Manager', v_actor);
@@ -782,7 +946,18 @@ SQL SECURITY DEFINER
 BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_old_id INT UNSIGNED DEFAULT NULL; DECLARE v_old VARCHAR(32) DEFAULT NULL; DECLARE v_new INT UNSIGNED;
  DECLARE v_requested DECIMAL(12,2) DEFAULT NULL;
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_settle_claim', 'VendorClaim',
+   JSON_OBJECT('ClaimID',p_claim_id,'ReturnID',(SELECT ReturnID FROM VendorClaim WHERE ClaimID=p_claim_id),'LineNumber',(SELECT LineNumber FROM VendorClaim WHERE ClaimID=p_claim_id)),
+   JSON_OBJECT('Amount',p_amount),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
  IF p_amount IS NULL OR p_amount<=0 THEN SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='Settlement must be positive'; END IF;
  START TRANSACTION;
 
@@ -883,7 +1058,18 @@ CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_withdraw_approval(
 SQL SECURITY DEFINER
 BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL;
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_withdraw_approval', 'ReturnItem',
+   JSON_OBJECT('ReturnID',p_return_id,'LineNumber',p_line),
+   JSON_OBJECT('Reason',p_reason),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
  START TRANSACTION;
  CALL sp_internal_resolve_actor('Manager', v_actor);
  CALL sp_internal_withdraw_approval(v_actor, p_return_id, p_line, NULL, p_reason);
@@ -901,7 +1087,18 @@ CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_cancel_work_order(
 SQL SECURITY DEFINER
 BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL;
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_cancel_work_order', 'WorkOrder',
+   JSON_OBJECT('ReturnID',p_return_id,'LineNumber',p_line,'WorkOrderNumber',p_order),
+   JSON_OBJECT('Reason',p_reason),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
  IF p_order IS NULL THEN SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='Work order number is required'; END IF;
  START TRANSACTION;
  CALL sp_internal_resolve_actor('Manager', v_actor);
@@ -914,7 +1111,18 @@ CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_deny_claim(IN p_claim_id INT 
 SQL SECURITY DEFINER
 BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_old_id INT UNSIGNED DEFAULT NULL; DECLARE v_old VARCHAR(32) DEFAULT NULL; DECLARE v_new INT UNSIGNED DEFAULT NULL;
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_deny_claim', 'VendorClaim',
+   JSON_OBJECT('ClaimID',p_claim_id,'ReturnID',(SELECT ReturnID FROM VendorClaim WHERE ClaimID=p_claim_id),'LineNumber',(SELECT LineNumber FROM VendorClaim WHERE ClaimID=p_claim_id)),
+   JSON_OBJECT('Reason',p_reason),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
  IF p_reason IS NULL OR TRIM(p_reason) = '' THEN SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='A reason is required'; END IF;
  START TRANSACTION;
 
@@ -937,7 +1145,18 @@ CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_cancel_claim(IN p_claim_id IN
 SQL SECURITY DEFINER
 BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL; DECLARE v_old_id INT UNSIGNED DEFAULT NULL; DECLARE v_old VARCHAR(32) DEFAULT NULL; DECLARE v_new INT UNSIGNED DEFAULT NULL;
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_cancel_claim', 'VendorClaim',
+   JSON_OBJECT('ClaimID',p_claim_id,'ReturnID',(SELECT ReturnID FROM VendorClaim WHERE ClaimID=p_claim_id),'LineNumber',(SELECT LineNumber FROM VendorClaim WHERE ClaimID=p_claim_id)),
+   JSON_OBJECT('Reason',p_reason),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
  IF p_reason IS NULL OR TRIM(p_reason) = '' THEN SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='A reason is required'; END IF;
  START TRANSACTION;
 
@@ -970,7 +1189,18 @@ BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL;
  DECLARE v_product_id INT UNSIGNED DEFAULT NULL;
  DECLARE v_tx VARCHAR(64);
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_enter_monthly_sales', 'SalesSummary',
+   JSON_OBJECT('SKU',p_sku,'CalendarMonth',CAST(p_month AS CHAR)),
+   JSON_OBJECT('UnitsSold',p_units_sold,'SourceReference',p_source_ref),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
 
  IF p_month IS NULL OR DAYOFMONTH(p_month) <> 1 THEN
   SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=50001, MESSAGE_TEXT='Calendar month must be first day of month (YYYY-MM-01)';

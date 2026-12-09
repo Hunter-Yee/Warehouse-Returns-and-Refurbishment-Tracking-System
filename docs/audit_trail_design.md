@@ -13,7 +13,8 @@ This implements the final-project audit requirement: for the core business entit
 | `vw_master_data_change_history` | same | The same grid for users, roles, role assignments, reference values, locations, products, vendors and monthly sales. |
 | `sp_get_item_audit_trail` | same | Paged search used by the audit screen. |
 | Generator | `tools/generate_history_sql.py` | Produces both history files from the live schema. Re-run it after changing a core table's columns. |
-| Tests | `tests/audit_trail_tests.sh` | 54 checks run as the real role logins; saved output in `tests/results/`. |
+| `sp_internal_log_rejection` | `database/02_programmability/030_procedures.sql` | Writes the `REJECTED` AuditLog row for a failed call after its rollback (see [Rejected attempts](#rejected-attempts)). |
+| Tests | `tests/audit_trail_tests.sh` | 66 checks run as the real role logins; saved output in `tests/results/`. |
 
 ## History table shape
 
@@ -36,7 +37,7 @@ Indexes: `(primary key, ValidTo)` to find the open version and read one record's
 - **Update:** if any column changed, close the open version (`ValidTo = now`) and write the new one. An update that changes nothing writes nothing.
 - **Delete:** close the open version and write a `D` version.
 
-The triggers run inside the caller's transaction, so a rollback, a failed procedure, or a killed connection removes the history rows together with the business change. Because the triggers are on the tables, every write path is captured: procedures, the movement trigger's item update, administrator edits, and setup scripts.
+The triggers run inside the caller's transaction, so a rollback, a failed procedure, or a killed connection removes the history rows together with the business change. A failed procedure call is still recorded: see [Rejected attempts](#rejected-attempts) below. Because the triggers are on the tables, every write path is captured: procedures, the movement trigger's item update, administrator edits, and setup scripts.
 
 **Append-only:** guard triggers reject any `DELETE` on a history table and any `UPDATE` other than closing the open version once. This applies to every account, including `root`. No application role is granted access to the history tables; they are read through the views and the procedure.
 
@@ -88,11 +89,46 @@ The **Audit Trail** tab of the app (`app/static/app.js`, `GET /api/audit/*` in `
 
 Every app request runs as `wr_app_service` on behalf of the acting user (`sp_set_app_context`), so history rows record both identities (`ChangedByLogin`, `ActingSystemLogin`) and the channel (`ChangeSource = UI`). Financial values are redacted for non-Managers. The 17 history tables also serve as the **warehouse watermark source** (`ValidFrom` index): see `warehouse/README.md`. Tests: AT 4–5, API-06, MT-07.
 
+## Rejected attempts
+
+History tables record only what was committed, so a rolled-back change leaves no version. Following Scorecard Principle 2 ("records rejected attempts too, in a way that survives the rollback"), every controlled write procedure's EXIT handler does four things:
+
+1. It captures the error (`GET DIAGNOSTICS`).
+2. It rolls the business change back.
+3. It calls `sp_internal_log_rejection`, which writes one `AuditLog` row with `Action = 'REJECTED'` in its own committed transaction.
+4. It re-raises the original error unchanged (`RESIGNAL`).
+
+No new table is added. The row records:
+- **who:** the staff member, the system login and the channel
+- **what:** the target entity and key, the procedure, and the attempted parameters in `NewValues.Attempted`
+- **why:** `SqlState`, `ErrorNumber` and `Message`
+
+Rejected rows are append-only like all of AuditLog, and Managers can query them directly:
+
+```sql
+SELECT RecordedAt, UserID, ActingSystemLogin, ChangeSource, EntityName, RecordKey, NewValues
+FROM AuditLog WHERE Action = 'REJECTED' ORDER BY AuditID DESC;
+```
+
+Example from `tests/audit_trail_tests.sh` section 9. Receiving tries a Manager approval through the application, and the call fails on purpose:
+
+```
+wr_receiving01 via wr_app_service (UI) | REJECTED ReturnItem {"ReturnID": 6, "LineNumber": 2} |
+{"Message": "Active Manager login required", "SqlState": "45003", "Attempted": {"Amount": 999.00, "Outcome": "Restock"},
+ "Procedure": "sp_approve_disposition", "ErrorNumber": 50003}
+```
+
+The unit's status and history are unchanged; only the rejection row remains. Not logged:
+- an attempt with no identifiable staff member, such as the setup account or `wr_app_service` without context, because `AuditLog.UserID` is required
+- a call MySQL refuses before the procedure starts (`ERROR 1370`)
+
+Details are in TDD section 6.3.
+
 ## Measured results (MySQL 8.4.11)
 
 From `tests/results/` and a scaled run with `database/06_performance/`:
 
-- 54 of 54 audit checks pass on a fresh build, covering the workflow as each role, history capture, transaction grouping, the grid, paging and redaction, permission denials, append-only guards, rollback, and audited admin changes.
+- 66 of 66 audit checks pass, covering the workflow as each role, history capture, transaction grouping, the grid, paging and redaction, permission denials, append-only guards, rollback, audited admin changes, and rejected attempts that survive the rollback.
 - One unit's trail with 100,006 units loaded: **0.17 ms**. MySQL pushes the `ReturnID` filter through the view's `UNION ALL`, CTEs and window function, so only that return's history is read.
 - Write cost: loading 100,000 units took 9.1 s with the history triggers versus 5.3 s without, since each row now also writes a version.
 
@@ -106,6 +142,7 @@ From `tests/results/` and a scaled run with `database/06_performance/`:
 | `TransactionID` never groups a transaction | One ID per database transaction, shared by history and `AuditLog`. |
 | TDD's redacted administrator view did not exist | `sp_get_item_audit_trail` redacts amounts for non-Managers. |
 | Evidence stops at loading | `tests/audit_trail_tests.sh` runs the workflow and saves its output. |
+| Failed attempts leave no evidence (Principle 2) | Each failed procedure call leaves one append-only `REJECTED` AuditLog row, written after the rollback. |
 
 ## Maintenance
 

@@ -219,6 +219,8 @@ Technicians update only their assigned active work and labor/parts totals. Manag
 
 AuditLog records protected inserts and changes to status, location, approval, costs, claims, accounts, assignments, roles, and reference values, with actor, time, key, action, old/new values, and transaction identifier. A trigger or trusted process appends entries in the same transaction. Ordinary roles cannot directly write or delete audit rows. Manager and Administrator may inspect authorized views; financial values require Manager access.
 
+AuditLog also records rejected attempts. When a controlled operation fails, it is rolled back and then one `REJECTED` entry is appended in a separate committed transaction. The entry holds the actor, time, target record, procedure, attempted values and error, so failed attempts survive the rollback.
+
 For the course trigger demonstration, an authorized movement insert updates CurrentLocationID through one designated trigger. The controlled transaction validates and locks the item and commits the movement, status/completion changes, and audit history together. A forced error or killed transaction rolls back every uncommitted effect, including audit entries for those changes.
 
 ### 8 1 Final project security

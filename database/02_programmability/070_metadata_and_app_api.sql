@@ -374,7 +374,18 @@ CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_admin_add_return_reason(
 SQL SECURITY DEFINER
 BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL;
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_admin_add_return_reason', 'ReferenceValue',
+   JSON_OBJECT('Domain','ReturnReason','Code',p_code),
+   JSON_OBJECT('Description',p_description,'DisplayOrder',p_display_order),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
 
  SET p_code = TRIM(p_code);
  SET p_description = TRIM(p_description);
@@ -398,7 +409,18 @@ CREATE DEFINER='wr_owner'@'localhost' PROCEDURE sp_admin_set_transition_active(
 SQL SECURITY DEFINER
 BEGIN
  DECLARE v_actor INT UNSIGNED DEFAULT NULL;
- DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
+ DECLARE v_err_state CHAR(5) DEFAULT NULL;
+ DECLARE v_err_no INT DEFAULT NULL;
+ DECLARE v_err_msg TEXT DEFAULT NULL;
+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+  GET DIAGNOSTICS CONDITION 1 v_err_state = RETURNED_SQLSTATE, v_err_no = MYSQL_ERRNO, v_err_msg = MESSAGE_TEXT;
+  ROLLBACK;
+  CALL sp_internal_log_rejection('sp_admin_set_transition_active', 'WorkflowTransition',
+   JSON_OBJECT('TransitionID',p_transition_id),
+   JSON_OBJECT('IsActive',p_is_active),
+   v_err_state, v_err_no, v_err_msg);
+  RESIGNAL;
+ END;
 
  IF p_is_active NOT IN (0, 1) THEN
   SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO = 50001, MESSAGE_TEXT = 'IsActive must be 0 or 1';
